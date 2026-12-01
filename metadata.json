@@ -1,0 +1,6 @@
+{
+  "name": "SlateTap",
+  "description": "Offline-first OLED Android expense tracker with S24 FE quick capture, budgets, recurring bills, payment tracking, and interactive insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
