@@ -1,5 +1,5 @@
 import React from 'react';
-import {X} from 'lucide-react';
+import {ChevronDown, X} from 'lucide-react';
 import {Category, PaymentMethod} from '../types/expense';
 import {useBackHandler} from '../utils/backStack';
 import {DynamicIcon} from './IconPicker';
@@ -107,6 +107,38 @@ export const CategoryIcon: React.FC<{category: Category | undefined; small?: boo
     </span>
   );
 };
+
+export const CategoryRow: React.FC<{category: Category | undefined}> = ({category}) => (
+  <span className="flex min-w-0 items-center gap-2">
+    <CategoryIcon category={category} small />
+    <span className="truncate">{category?.name ?? 'Uncategorized'}</span>
+  </span>
+);
+
+/** One line with the current choice. The other choices show only while it is open. */
+export const PickRow: React.FC<{
+  label: string;
+  value: React.ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}> = ({label, value, open, onToggle, children}) => (
+  <div>
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className="flex min-h-[56px] w-full items-center justify-between gap-4 text-left text-base"
+    >
+      <span className="shrink-0 text-slate-400">{label}</span>
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 truncate">{value}</span>
+        <ChevronDown className={`h-4 w-4 shrink-0 text-slate-500 ${open ? 'rotate-180' : ''}`} />
+      </span>
+    </button>
+    {open && <div className="pb-4">{children}</div>}
+  </div>
+);
 
 /** Keeps the current choice listed even after it was hidden in Settings. */
 function withCurrent<T extends {id: string; archived: boolean}>(items: T[], id: string): T[] {

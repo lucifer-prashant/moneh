@@ -40,10 +40,12 @@ import type {HistoryFilter} from './HistoryView';
 import {
   CategoryIcon,
   CategoryPicker,
+  CategoryRow,
   Chip,
   Field,
   fieldClass,
   PaymentPicker,
+  PickRow,
   primaryButton,
   quietButton,
   Sheet,
@@ -96,6 +98,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   const [comparing, setComparing] = useState(false);
   const [dates, setDates] = useState(NO_DATES);
   const [filter, setFilter] = useState<InsightFilter>(NO_INSIGHT_FILTER);
+  const [openRow, setOpenRow] = useState<'category' | 'payee' | 'payment' | null>(null);
   const [showFilter, setShowFilter] = useState(false);
   const [pickedPace, setPickedPace] = useState<number | null>(null);
   const [pickedBar, setPickedBar] = useState<string | null>(null);
@@ -208,7 +211,10 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   const open = (patch: Partial<HistoryFilter>) =>
     onOpenHistory({...filter, from: range.from, to: lastDay, ...patch});
 
-  const payeeLabel = (id: string) => data.payees.find((p) => p.id === id)?.name ?? id;
+  const payeeLabel = (id: string) => {
+    const paid = expenses.find((e) => payeeName(e, payees).toLowerCase() === id);
+    return paid ? payeeName(paid, payees) : id;
+  };
   const against = ({total, previous}: Slice) =>
     previous === 0
       ? ''
@@ -660,29 +666,59 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
       {showFilter && (
         <Sheet title="Filter" onClose={() => setShowFilter(false)}>
           <div className="space-y-5">
-            <div>
-              <span className="mb-1.5 block text-sm text-slate-400">Category</span>
-              <CategoryPicker
-                categories={categories}
-                value={filter.categoryId}
-                onChange={(id) => changeFilter({categoryId: id === filter.categoryId ? '' : id})}
-              />
-            </div>
-            <PayeeChoice
-              expenses={expenses}
-              payees={payees}
-              value={filter.payee}
-              onChange={(payee) => changeFilter({payee})}
-            />
-            <div>
-              <span className="mb-1.5 block text-sm text-slate-400">Paid with</span>
-              <PaymentPicker
-                paymentMethods={paymentMethods}
-                value={filter.paymentMethodId}
-                onChange={(id) =>
-                  changeFilter({paymentMethodId: id === filter.paymentMethodId ? '' : id})
+            <div className="divide-y divide-white/10">
+              <PickRow
+                label="Category"
+                value={
+                  filter.categoryId ? (
+                    <CategoryRow category={categories.find((c) => c.id === filter.categoryId)} />
+                  ) : (
+                    'Any'
+                  )
                 }
-              />
+                open={openRow === 'category'}
+                onToggle={() => setOpenRow(openRow === 'category' ? null : 'category')}
+              >
+                <CategoryPicker
+                  categories={categories}
+                  value={filter.categoryId}
+                  onChange={(id) => {
+                    changeFilter({categoryId: id === filter.categoryId ? '' : id});
+                    setOpenRow(null);
+                  }}
+                />
+              </PickRow>
+              <PickRow
+                label="Paid to"
+                value={filter.payee ? payeeLabel(filter.payee) : 'Anyone'}
+                open={openRow === 'payee'}
+                onToggle={() => setOpenRow(openRow === 'payee' ? null : 'payee')}
+              >
+                <PayeeChoice
+                  expenses={expenses}
+                  payees={payees}
+                  value={filter.payee}
+                  onChange={(payee) => {
+                    changeFilter({payee});
+                    setOpenRow(null);
+                  }}
+                />
+              </PickRow>
+              <PickRow
+                label="Paid with"
+                value={paymentMethods.find((p) => p.id === filter.paymentMethodId)?.name ?? 'Any'}
+                open={openRow === 'payment'}
+                onToggle={() => setOpenRow(openRow === 'payment' ? null : 'payment')}
+              >
+                <PaymentPicker
+                  paymentMethods={paymentMethods}
+                  value={filter.paymentMethodId}
+                  onChange={(id) => {
+                    changeFilter({paymentMethodId: id === filter.paymentMethodId ? '' : id});
+                    setOpenRow(null);
+                  }}
+                />
+              </PickRow>
             </div>
             {!comparing && (
               <div className="grid grid-cols-2 gap-3">
@@ -768,10 +804,9 @@ const PayeeChoice: React.FC<{
   const shown = all.filter((p) => (wanted ? p.id.includes(wanted) : true)).slice(0, PAYEE_CHOICES);
   const current = all.find((p) => p.id === value);
   if (current && !shown.includes(current)) shown.unshift(current);
-  if (all.length === 0) return null;
+  if (all.length === 0) return <p className="text-sm text-slate-400">Nobody yet.</p>;
   return (
     <div>
-      <span className="mb-1.5 block text-sm text-slate-400">Paid to</span>
       {all.length > PAYEE_CHOICES && (
         <input
           type="search"

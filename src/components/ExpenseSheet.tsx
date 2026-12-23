@@ -1,13 +1,29 @@
 import React, {useState} from 'react';
-import {Category, Expense, PaymentMethod} from '../types/expense';
-import {toDatetimeLocalInput} from '../utils/formatters';
-import {CategoryPicker, Field, fieldClass, PaymentPicker, primaryButton, Sheet, TagPicker} from './ui';
+import {Trash2} from 'lucide-react';
+import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
+import {
+  formatDateFriendly,
+  formatTimeShort,
+  toDatetimeLocalInput,
+  toLocalDateKey,
+} from '../utils/formatters';
+import {
+  CategoryPicker,
+  CategoryRow,
+  fieldClass,
+  PaymentPicker,
+  PickRow,
+  primaryButton,
+  Sheet,
+  TagPicker,
+} from './ui';
 
 interface ExpenseSheetProps {
   expense: Expense;
   categories: Category[];
   paymentMethods: PaymentMethod[];
   tags: string[];
+  settings: AppSettings;
   onSave: (patch: Partial<Expense>) => void;
   onDelete: () => void;
   onClose: () => void;
@@ -18,6 +34,7 @@ export const ExpenseSheet: React.FC<ExpenseSheetProps> = ({
   categories,
   paymentMethods,
   tags,
+  settings,
   onSave,
   onDelete,
   onClose,
@@ -28,14 +45,16 @@ export const ExpenseSheet: React.FC<ExpenseSheetProps> = ({
   const [paymentMethodId, setPaymentMethodId] = useState(expense.paymentMethodId);
   const [time, setTime] = useState(toDatetimeLocalInput(expense.timestamp));
   const [selectedTags, setSelectedTags] = useState(expense.tags);
+  const [open, setOpen] = useState<'category' | 'payment' | 'tags' | null>(null);
 
   const parsed = parseFloat(amount);
   const valid = parsed > 0 && time !== '';
+  const toggle = (row: typeof open) => setOpen(open === row ? null : row);
+  const when = time ? new Date(time).toISOString() : expense.timestamp;
 
   return (
     <Sheet title="Edit expense" onClose={onClose}>
       <form
-        className="space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
           if (!valid) return;
@@ -50,59 +69,96 @@ export const ExpenseSheet: React.FC<ExpenseSheetProps> = ({
           });
         }}
       >
-        <Field label="Amount">
+        <label className="flex items-baseline justify-center gap-1 pb-4">
+          <span className="num text-2xl text-slate-400">{settings.currencySymbol}</span>
           <input
             type="number"
             inputMode="decimal"
             step="any"
             min="0"
+            aria-label="Amount"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            className={`${fieldClass} num text-2xl font-semibold`}
+            style={{width: `${Math.max(1, amount.length) + 0.5}ch`}}
+            className="num max-w-[80%] rounded-lg bg-transparent text-5xl font-semibold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
-        </Field>
-        <Field label="Note">
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            className={fieldClass}
-          />
-        </Field>
-        <div>
-          <span className="mb-1.5 block text-sm text-slate-400">Category</span>
-          <CategoryPicker categories={categories} value={categoryId} onChange={setCategoryId} />
+        </label>
+        <input
+          type="text"
+          aria-label="Note"
+          placeholder="Add a note"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          className={fieldClass}
+        />
+        <div className="mt-3 divide-y divide-white/10">
+          <PickRow
+            label="Category"
+            value={<CategoryRow category={categories.find((c) => c.id === categoryId)} />}
+            open={open === 'category'}
+            onToggle={() => toggle('category')}
+          >
+            <CategoryPicker
+              categories={categories}
+              value={categoryId}
+              onChange={(id) => {
+                setCategoryId(id);
+                setOpen(null);
+              }}
+            />
+          </PickRow>
+          <PickRow
+            label="Paid with"
+            value={paymentMethods.find((p) => p.id === paymentMethodId)?.name ?? 'Unknown'}
+            open={open === 'payment'}
+            onToggle={() => toggle('payment')}
+          >
+            <PaymentPicker
+              paymentMethods={paymentMethods}
+              value={paymentMethodId}
+              onChange={(id) => {
+                setPaymentMethodId(id);
+                setOpen(null);
+              }}
+            />
+          </PickRow>
+          <label className="relative flex min-h-[56px] items-center justify-between gap-4 text-base">
+            <span className="text-slate-400">Date</span>
+            <span>
+              {formatDateFriendly(toLocalDateKey(when))}, {formatTimeShort(when)}
+            </span>
+            {/* The phone's own picker opens from anywhere on the row. */}
+            <input
+              type="datetime-local"
+              aria-label="Date and time"
+              value={time}
+              onChange={(e) => setTime(e.target.value)}
+              onClick={(e) => e.currentTarget.showPicker?.()}
+              className="absolute inset-0 h-full w-full opacity-0"
+            />
+          </label>
+          {(tags.length > 0 || selectedTags.length > 0) && (
+            <PickRow
+              label="Tags"
+              value={selectedTags.join(', ') || 'None'}
+              open={open === 'tags'}
+              onToggle={() => toggle('tags')}
+            >
+              <TagPicker tags={tags} value={selectedTags} onChange={setSelectedTags} />
+            </PickRow>
+          )}
         </div>
-        <div>
-          <span className="mb-1.5 block text-sm text-slate-400">Paid with</span>
-          <PaymentPicker
-            paymentMethods={paymentMethods}
-            value={paymentMethodId}
-            onChange={setPaymentMethodId}
-          />
-        </div>
-        <Field label="Date and time">
-          <input
-            type="datetime-local"
-            value={time}
-            onChange={(e) => setTime(e.target.value)}
-            className={fieldClass}
-          />
-        </Field>
-        <div>
-          <span className="mb-1.5 block text-sm text-slate-400">Tags</span>
-          <TagPicker tags={tags} value={selectedTags} onChange={setSelectedTags} />
-        </div>
-        <div className="space-y-2">
-          <button type="submit" disabled={!valid} className={primaryButton}>
-            Save changes
-          </button>
+        <div className="mt-4 flex gap-2">
           <button
             type="button"
+            aria-label="Delete expense"
             onClick={onDelete}
-            className="min-h-[48px] w-full text-base font-medium text-rose-400"
+            className="flex h-[52px] w-14 shrink-0 items-center justify-center rounded-xl bg-[#14181F] text-rose-400"
           >
-            Delete expense
+            <Trash2 className="h-5 w-5" />
+          </button>
+          <button type="submit" disabled={!valid} className={primaryButton}>
+            Save changes
           </button>
         </div>
       </form>

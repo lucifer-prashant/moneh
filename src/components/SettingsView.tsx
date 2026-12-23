@@ -1,5 +1,5 @@
 import React, {useRef, useState} from 'react';
-import {ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Plus, X} from 'lucide-react';
+import {ArrowDown, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, Plus, X} from 'lucide-react';
 import {CATEGORY_COLOR_SWATCHES} from '../data/defaults';
 import {AppSettings, Category, Expense, Payee, PaymentMethod} from '../types/expense';
 import {useBackHandler} from '../utils/backStack';
@@ -19,8 +19,16 @@ import {NativeStatus, SlateTap} from '../utils/native';
 import {CaptureSettings} from './CaptureSettings';
 import {CATEGORY_ICON_OPTIONS, DynamicIcon} from './IconPicker';
 import {PayeeSheet} from './PayeeSheet';
-import {CategoryIcon, Chip, Field, fieldClass, primaryButton, quietButton, Sheet, Toggle} from './ui';
-
+import {
+  CategoryIcon,
+  Chip,
+  Field,
+  fieldClass,
+  primaryButton,
+  quietButton,
+  Sheet,
+  Toggle,
+} from './ui';
 
 const CURRENCIES = [
   {symbol: '₹', format: 'en-IN' as const},
@@ -105,7 +113,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     const done = await saveTextFile(
       `slatetap-backup-${today}.json`,
       props.onExportBackup(),
-      'application/json'
+      'application/json',
     );
     if (!done) return;
     persist(LAST_BACKUP_KEY, today);
@@ -149,7 +157,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       )}
 
       {props.payees.length > 0 && (
-        <Section title="People and shops">
+        <FoldedSection title="People and shops" summary={String(props.payees.length)}>
           <ul>
             {[...props.payees]
               .sort((a, b) => a.name.localeCompare(b.name))
@@ -164,24 +172,21 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     >
                       <CategoryIcon category={category} />
                       <span className="min-w-0 flex-1 truncate text-base">{p.name}</span>
-                      <span className="text-sm text-slate-400">{p.ask ? 'Ask' : category?.name}</span>
+                      <span className="text-sm text-slate-400">
+                        {p.ask ? 'Ask' : category?.name}
+                      </span>
                     </button>
                   </li>
                 );
               })}
           </ul>
-        </Section>
+        </FoldedSection>
       )}
 
-      <section className="border-t border-white/10 py-4">
-        <Toggle
-          label="Heads-up alerts"
-          checked={settings.headsUps !== false}
-          onChange={(headsUps) => onUpdateSettings({headsUps})}
-        />
-      </section>
-
-      <Section title="Categories">
+      <FoldedSection
+        title="Categories"
+        summary={String(categories.filter((c) => !c.archived).length)}
+      >
         <ul>
           {sortedCategories.map((c, i) => (
             <li key={c.id} className="flex items-center">
@@ -231,9 +236,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
           <Plus className="h-4 w-4 text-emerald-400" />
           Add category
         </button>
-      </Section>
+      </FoldedSection>
 
-      <Section title="Ways you pay">
+      <FoldedSection
+        title="Ways you pay"
+        summary={paymentMethods.find((p) => p.id === settings.defaultPaymentMethodId)?.name ?? ''}
+      >
         <ul>
           {[...paymentMethods]
             .sort((a, b) => a.order - b.order)
@@ -288,9 +296,9 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             Add
           </button>
         </form>
-      </Section>
+      </FoldedSection>
 
-      <Section title="Tags">
+      <FoldedSection title="Tags" summary={String(tags.length)}>
         <div className="flex flex-wrap gap-2">
           {tags.map((t) => (
             <button
@@ -324,9 +332,9 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             Add
           </button>
         </form>
-      </Section>
+      </FoldedSection>
 
-      <Section title="PIN lock">
+      <FoldedSection title="PIN lock" summary={security.pinEnabled ? 'On' : 'Off'}>
         <form onSubmit={savePin} className="flex gap-2">
           <input
             type="password"
@@ -379,35 +387,39 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             </div>
           </div>
         )}
-      </Section>
+      </FoldedSection>
 
-      <Section title="Currency">
+      <FoldedSection title="Currency" summary={settings.currencySymbol}>
         <div className="flex flex-wrap gap-2">
           {CURRENCIES.map((c) => (
             <Chip
               key={c.symbol}
               active={settings.currencySymbol === c.symbol}
-              onClick={() =>
-                onUpdateSettings({currencySymbol: c.symbol, numberFormat: c.format})
-              }
+              onClick={() => onUpdateSettings({currencySymbol: c.symbol, numberFormat: c.format})}
             >
               {c.symbol}
             </Chip>
           ))}
         </div>
-        <div className="mt-2">
-          <Toggle
-            label="Show paise and cents"
-            checked={settings.decimals === 2}
-            onChange={(on) => onUpdateSettings({decimals: on ? 2 : 0})}
-          />
-          <Toggle
-            label="Vibrate when saving"
-            checked={settings.hapticsEnabled}
-            onChange={(hapticsEnabled) => onUpdateSettings({hapticsEnabled})}
-          />
-        </div>
-      </Section>
+      </FoldedSection>
+
+      <section className="border-t border-white/10 py-3">
+        <Toggle
+          label="Heads-up alerts"
+          checked={settings.headsUps !== false}
+          onChange={(headsUps) => onUpdateSettings({headsUps})}
+        />
+        <Toggle
+          label="Vibrate when saving"
+          checked={settings.hapticsEnabled}
+          onChange={(hapticsEnabled) => onUpdateSettings({hapticsEnabled})}
+        />
+        <Toggle
+          label="Show paise and cents"
+          checked={settings.decimals === 2}
+          onChange={(on) => onUpdateSettings({decimals: on ? 2 : 0})}
+        />
+      </section>
 
       <Section title="Backup">
         <p className="mb-3 text-sm text-slate-400">
@@ -427,7 +439,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
               void saveTextFile(
                 `slatetap-expenses-${today}.csv`,
                 exportExpensesToCsv(expenses, categories, paymentMethods),
-                'text/csv'
+                'text/csv',
               )
             }
             className={quietButton}
@@ -548,6 +560,34 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         />
       )}
     </div>
+  );
+};
+
+/** A section you rarely need, closed until you tap it. */
+const FoldedSection: React.FC<{title: string; summary: string; children: React.ReactNode}> = ({
+  title,
+  summary,
+  children,
+}) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="border-t border-white/10">
+      <h2>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex min-h-[60px] w-full items-center justify-between gap-4 text-left font-sans text-base"
+        >
+          {title}
+          <span className="flex items-center gap-2 text-slate-400">
+            {summary}
+            <ChevronDown className={`h-4 w-4 ${open ? 'rotate-180' : ''}`} />
+          </span>
+        </button>
+      </h2>
+      {open && <div className="pb-5">{children}</div>}
+    </section>
   );
 };
 

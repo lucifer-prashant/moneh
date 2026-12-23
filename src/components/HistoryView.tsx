@@ -1,4 +1,4 @@
-import React, {useMemo, useState} from 'react';
+import React, {useMemo, useRef, useState} from 'react';
 import {ChevronRight, Search, SlidersHorizontal, X} from 'lucide-react';
 import {AppSettings, Category, Expense, Payee, PaymentMethod} from '../types/expense';
 import {
@@ -15,9 +15,11 @@ import {SwipeRow} from './SwipeRow';
 import {
   CategoryIcon,
   CategoryPicker,
+  CategoryRow,
   Field,
   fieldClass,
   PaymentPicker,
+  PickRow,
   primaryButton,
   quietButton,
   Sheet,
@@ -79,6 +81,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 }) => {
   const [editing, setEditing] = useState<Expense | null>(null);
   const [swipedId, setSwipedId] = useState<string | null>(null);
+  const deletedAt = useRef(0);
+  const [openRow, setOpenRow] = useState<'category' | 'payment' | null>(null);
   const [showFilter, setShowFilter] = useState(false);
   const [shown, setShown] = useState(PAGE);
 
@@ -225,9 +229,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     name={e.note || name}
                     open={swipedId === e.id}
                     onOpenChange={(open) => setSwipedId(open ? e.id : null)}
-                    onTap={() => setEditing(e)}
+                    onTap={() => {
+                      // One tap too many after deleting must not open the row that moved up.
+                      if (Date.now() - deletedAt.current > 600) setEditing(e);
+                    }}
                     onDelete={() => {
                       setSwipedId(null);
+                      deletedAt.current = Date.now();
                       onDelete(e.id);
                     }}
                   >
@@ -278,6 +286,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           categories={categories}
           paymentMethods={paymentMethods}
           tags={tags}
+          settings={settings}
           onSave={(patch) => {
             onUpdate(editing.id, patch);
             setEditing(null);
@@ -293,28 +302,46 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {showFilter && (
         <Sheet title="Filter" onClose={() => setShowFilter(false)}>
           <div className="space-y-5">
-            <div>
-              <span className="mb-1.5 block text-sm text-slate-400">Category</span>
-              <CategoryPicker
-                categories={categories}
-                value={filter.categoryId}
-                onChange={(id) =>
-                  onFilterChange({...filter, categoryId: id === filter.categoryId ? '' : id})
+            <div className="divide-y divide-white/10">
+              <PickRow
+                label="Category"
+                value={
+                  filter.categoryId ? (
+                    <CategoryRow category={categoryById.get(filter.categoryId)} />
+                  ) : (
+                    'Any'
+                  )
                 }
-              />
-            </div>
-            <div>
-              <span className="mb-1.5 block text-sm text-slate-400">Paid with</span>
-              <PaymentPicker
-                paymentMethods={paymentMethods}
-                value={filter.paymentMethodId}
-                onChange={(id) =>
-                  onFilterChange({
-                    ...filter,
-                    paymentMethodId: id === filter.paymentMethodId ? '' : id,
-                  })
-                }
-              />
+                open={openRow === 'category'}
+                onToggle={() => setOpenRow(openRow === 'category' ? null : 'category')}
+              >
+                <CategoryPicker
+                  categories={categories}
+                  value={filter.categoryId}
+                  onChange={(id) => {
+                    onFilterChange({...filter, categoryId: id === filter.categoryId ? '' : id});
+                    setOpenRow(null);
+                  }}
+                />
+              </PickRow>
+              <PickRow
+                label="Paid with"
+                value={paymentById.get(filter.paymentMethodId)?.name ?? 'Any'}
+                open={openRow === 'payment'}
+                onToggle={() => setOpenRow(openRow === 'payment' ? null : 'payment')}
+              >
+                <PaymentPicker
+                  paymentMethods={paymentMethods}
+                  value={filter.paymentMethodId}
+                  onChange={(id) => {
+                    onFilterChange({
+                      ...filter,
+                      paymentMethodId: id === filter.paymentMethodId ? '' : id,
+                    });
+                    setOpenRow(null);
+                  }}
+                />
+              </PickRow>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="From">

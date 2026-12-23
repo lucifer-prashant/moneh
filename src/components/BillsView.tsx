@@ -4,7 +4,19 @@ import {AppSettings, Category, Expense, PaymentMethod, RecurringRule} from '../t
 import {formatCurrency} from '../utils/formatters';
 import {billDay, monthLabel, shiftMonth} from '../utils/months';
 import {expectedAmount} from '../utils/plan';
-import {CategoryIcon, CategoryPicker, Field, fieldClass, PaymentPicker, primaryButton, quietButton, Sheet, Toggle} from './ui';
+import {
+  CategoryIcon,
+  CategoryPicker,
+  CategoryRow,
+  Field,
+  fieldClass,
+  PaymentPicker,
+  PickRow,
+  primaryButton,
+  quietButton,
+  Sheet,
+  Toggle,
+} from './ui';
 
 interface BillsViewProps {
   expenses: Expense[];
@@ -43,7 +55,8 @@ export const BillsView: React.FC<BillsViewProps> = ({
 
   const nextDate = (rule: RecurringRule) => {
     if (!rule.active) return 'Paused';
-    const key = rule.lastProcessedMonth && rule.lastProcessedMonth >= monthKey
+    const key =
+      rule.lastProcessedMonth && rule.lastProcessedMonth >= monthKey
         ? shiftMonth(rule.lastProcessedMonth, 1)
         : monthKey;
     return `${rule.autoLog ? 'Added on' : 'Next on'} ${billDay(rule.dayOfMonth, key)} ${monthLabel(key)}`;
@@ -74,7 +87,12 @@ export const BillsView: React.FC<BillsViewProps> = ({
           <h1 className="text-2xl font-semibold">Bills</h1>
           {rules.length > 0 && (
             <p className="text-sm text-slate-400">
-              {money(rules.filter((r) => r.active).reduce((sum, r) => sum + expectedAmount(r, expenses), 0))} a month
+              {money(
+                rules
+                  .filter((r) => r.active)
+                  .reduce((sum, r) => sum + expectedAmount(r, expenses), 0),
+              )}{' '}
+              a month
             </p>
           )}
         </div>
@@ -216,13 +234,14 @@ const BillSheet: React.FC<{
   const [categoryId, setCategoryId] = useState(
     rule?.categoryId ??
       (categories.find((c) => c.id === 'cat_utilities' && !c.archived) ?? categories[0])?.id ??
-      ''
+      '',
   );
   const [paymentMethodId, setPaymentMethodId] = useState(
-    rule?.paymentMethodId ?? settings.defaultPaymentMethodId
+    rule?.paymentMethodId ?? settings.defaultPaymentMethodId,
   );
   const [autoLog, setAutoLog] = useState(rule?.autoLog ?? false);
   const [varies, setVaries] = useState(rule?.varies ?? false);
+  const [openRow, setOpenRow] = useState<'category' | 'payment' | null>(null);
   const [active, setActive] = useState(rule?.active ?? true);
 
   const parsedAmount = parseFloat(amount);
@@ -296,17 +315,37 @@ const BillSheet: React.FC<{
             />
           </Field>
         </div>
-        <div>
-          <span className="mb-1.5 block text-sm text-slate-400">Category</span>
-          <CategoryPicker categories={categories} value={categoryId} onChange={setCategoryId} />
-        </div>
-        <div>
-          <span className="mb-1.5 block text-sm text-slate-400">Paid with</span>
-          <PaymentPicker
-            paymentMethods={paymentMethods}
-            value={paymentMethodId}
-            onChange={setPaymentMethodId}
-          />
+        <div className="divide-y divide-white/10">
+          <PickRow
+            label="Category"
+            value={<CategoryRow category={categories.find((c) => c.id === categoryId)} />}
+            open={openRow === 'category'}
+            onToggle={() => setOpenRow(openRow === 'category' ? null : 'category')}
+          >
+            <CategoryPicker
+              categories={categories}
+              value={categoryId}
+              onChange={(id) => {
+                setCategoryId(id);
+                setOpenRow(null);
+              }}
+            />
+          </PickRow>
+          <PickRow
+            label="Paid with"
+            value={paymentMethods.find((p) => p.id === paymentMethodId)?.name ?? 'Unknown'}
+            open={openRow === 'payment'}
+            onToggle={() => setOpenRow(openRow === 'payment' ? null : 'payment')}
+          >
+            <PaymentPicker
+              paymentMethods={paymentMethods}
+              value={paymentMethodId}
+              onChange={(id) => {
+                setPaymentMethodId(id);
+                setOpenRow(null);
+              }}
+            />
+          </PickRow>
         </div>
         <div>
           <Toggle label="Amount changes each time" checked={varies} onChange={setVaries} />
