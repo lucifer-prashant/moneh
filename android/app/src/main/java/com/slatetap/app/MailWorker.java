@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.json.JSONException;
 
-/** Checks for new bank emails: every 15 minutes, and at once when Gmail announces one. */
+/** Checks for new bank emails: every 15 minutes, and whenever the app opens. */
 public class MailWorker extends Worker {
 
     private static final String PERIODIC = "mail";

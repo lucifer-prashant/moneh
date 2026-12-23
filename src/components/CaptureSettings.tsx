@@ -111,18 +111,8 @@ export const CaptureSettings: React.FC<{native: NativeStatus; onChange: () => vo
           Disconnect
         </button>
       </div>
-      <div className="mt-3 flex min-h-[48px] items-center justify-between gap-3">
-        <span className="text-base">Instant updates</span>
-        <button
-          type="button"
-          onClick={() => void SlateTap.openAccessSettings()}
-          className={`min-h-[44px] px-2 text-sm font-medium ${native.access ? 'text-emerald-400' : 'text-amber-300'}`}
-        >
-          {native.access ? 'On' : 'Turn on'}
-        </button>
-      </div>
       {!native.notifications && (
-        <div className="flex min-h-[48px] items-center justify-between gap-3">
+        <div className="mt-3 flex min-h-[48px] items-center justify-between gap-3">
           <span className="text-base">Notifications</span>
           <button
             type="button"

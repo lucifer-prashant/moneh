@@ -5,8 +5,6 @@ import {formatCurrency} from './formatters';
 import {addDays, Plan, upcomingBills} from './plan';
 
 export interface NativeStatus {
-  /** Notification access, which makes payments show up at once. */
-  access: boolean;
   notifications: boolean;
   gmail: boolean;
   account: string;
@@ -31,7 +29,6 @@ export const SlateTap = registerPlugin<{
   disconnectGmail(): Promise<{revoked: boolean}>;
   checkMail(): Promise<void>;
   mailLog(): Promise<{emails: ReadEmail[]}>;
-  openAccessSettings(): Promise<void>;
   askForNotifications(): Promise<void>;
   addWidget(): Promise<{asked: boolean}>;
   pending(): Promise<{ops: CaptureOp[]}>;

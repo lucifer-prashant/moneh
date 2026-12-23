@@ -3,12 +3,10 @@ package com.slatetap.app;
 import android.Manifest;
 import android.accounts.Account;
 import android.appwidget.AppWidgetManager;
-import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
-import android.provider.Settings;
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
@@ -76,7 +74,6 @@ public class SlateTapPlugin extends Plugin {
         Context context = getContext();
         call.resolve(
             new JSObject()
-                .put("access", NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.getPackageName()))
                 .put("notifications", NotificationManagerCompat.from(context).areNotificationsEnabled())
                 .put("gmail", GmailReader.isConnected(context))
                 .put("account", GmailReader.account(context))
@@ -85,26 +82,6 @@ public class SlateTapPlugin extends Plugin {
                 .put("error", GmailReader.prefs(context).getString("error", ""))
                 .put("checked", GmailReader.prefs(context).getLong("checked", 0) * 1000)
         );
-    }
-
-    @PluginMethod
-    public void openAccessSettings(PluginCall call) {
-        Intent list = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                getActivity().startActivity(
-                    new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
-                        Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                        new ComponentName(getContext(), PaymentListener.class).flattenToString()
-                    )
-                );
-            } else {
-                getActivity().startActivity(list);
-            }
-        } catch (ActivityNotFoundException | SecurityException e) {
-            getActivity().startActivity(list);
-        }
-        call.resolve();
     }
 
     @PluginMethod

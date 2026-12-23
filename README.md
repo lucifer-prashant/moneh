@@ -34,6 +34,8 @@ Google has to know the app before anyone can sign in. In Google Cloud, set up th
 
 The web app owns all data. While it is closed, the Android side only adds numbered entries to a list (`CaptureStore.java`), which the app reads the next time it opens (`src/utils/capture.ts`).
 
+Do not add a notification listener, SMS or accessibility service. In India, Play Protect blocks sideloaded apps that declare one.
+
 ## Tests
 
 ```
