@@ -10,6 +10,7 @@ import {
 } from '../utils/formatters';
 import {payeeId, payeeName} from '../utils/insights';
 import {daysInMonth, monthLabel} from '../utils/months';
+import {useScreenState} from '../utils/screenState';
 import {ExpenseSheet} from './ExpenseSheet';
 import {SwipeRow} from './SwipeRow';
 import {
@@ -59,8 +60,6 @@ interface HistoryViewProps {
   settings: AppSettings;
   unsortedCount: number;
   onSort: () => void;
-  filter: HistoryFilter;
-  onFilterChange: (filter: HistoryFilter) => void;
   onUpdate: (id: string, patch: Partial<Expense>) => void;
   onDelete: (id: string) => void;
 }
@@ -74,17 +73,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   settings,
   unsortedCount,
   onSort,
-  filter,
-  onFilterChange,
   onUpdate,
   onDelete,
 }) => {
+  const [filter, onFilterChange] = useScreenState('filter', NO_FILTER);
   const [editing, setEditing] = useState<Expense | null>(null);
   const [swipedId, setSwipedId] = useState<string | null>(null);
   const deletedAt = useRef(0);
   const [openRow, setOpenRow] = useState<'category' | 'payment' | null>(null);
   const [showFilter, setShowFilter] = useState(false);
-  const [shown, setShown] = useState(PAGE);
+  const [shown, setShown] = useScreenState('shown', PAGE);
 
   const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   const paymentById = useMemo(

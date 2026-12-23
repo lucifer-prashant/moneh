@@ -68,6 +68,8 @@ export interface UnsortedPayment {
   key: string;
   card: boolean;
   timestamp: string;
+  /** You took it back out of a category, so it must not be filed again by itself. */
+  undone?: boolean;
 }
 
 /**
@@ -111,6 +113,8 @@ export interface AppSettings {
   hapticsEnabled: boolean;
   /** Alerts when a category passes last month's total or a bill goes up. On unless false. */
   headsUps?: boolean;
+  /** Alerts you folded away, each with the start of its month. */
+  hiddenHeadsUps?: string[];
   security: SecuritySettings;
 }
 

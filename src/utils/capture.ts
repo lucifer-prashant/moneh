@@ -72,6 +72,40 @@ export function rememberPayee(
   return known ? payees.map((p) => (p.key === key ? next : p)) : [...payees, next];
 }
 
+/** At least this much of a UPI ID must be showing before it can identify anyone. */
+const MIN_VPA = 4;
+
+/**
+ * True when two keys look like the same payee. The bank does not write a payee the same way every
+ * time: people have several UPI IDs, and the visible part of an ID and the name both get cut off.
+ * PaymentParser.samePayee does the same on the Android side.
+ */
+export function samePayee(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [nameA, idA = ''] = a.split('|');
+  const [nameB, idB = ''] = b.split('|');
+  if (nameA && nameA === nameB) return true;
+  const visible = (id: string) => id.split('@')[0].length;
+  return (
+    Math.min(visible(idA), visible(idB)) >= MIN_VPA &&
+    (idA.endsWith(idB) || idB.endsWith(idA)) &&
+    (nameA.startsWith(nameB) || nameB.startsWith(nameA))
+  );
+}
+
+/** Who a key belongs to. Nobody, if the ones it could be are filed differently. */
+export function findPayee(payees: Payee[], key: string): Payee | undefined {
+  const exact = payees.find((p) => p.key === key);
+  if (exact) return exact;
+  const alike = payees.filter((p) => samePayee(p.key, key));
+  if (alike.some((p) => p.ask || p.categoryId !== alike[0].categoryId)) return undefined;
+  return alike.sort((a, b) => b.max - a.max)[0];
+}
+
+/** ₹2,000 to the chai stall is worth a question. */
+export const isUnusual = (payee: Payee, amount: number) => amount > 500 && amount > payee.max * 3;
+
 function paymentMethodFor(card: boolean, {paymentMethods}: CaptureContext): string {
   const wanted = card ? 'pm_debit' : 'pm_upi';
   return (paymentMethods.find((p) => p.id === wanted) ?? paymentMethods[0])?.id ?? '';
@@ -133,7 +167,7 @@ export function fileUnsorted(
   const item = state.unsorted.find((u) => u.id === id);
   const amount = item?.amount ?? choice.amount;
   if (!item || !amount) return state;
-  const known = state.payees.find((p) => p.key === item.key);
+  const known = findPayee(state.payees, item.key);
   const name = choice.name?.trim() || known?.name || tidyName(item.payee);
   const nowIso = context.now.toISOString();
   return {
@@ -167,13 +201,23 @@ export function fileRest(
   categoryId: string,
   context: CaptureContext,
 ): CaptureState {
-  const usual = state.payees.find((p) => p.key === key)?.max ?? 0;
-  return state.unsorted
-    .filter(
-      (u) =>
-        key && u.key === key && u.amount !== null && (u.amount <= 500 || u.amount <= usual * 3),
-    )
-    .reduce((next, u) => fileUnsorted(next, u.id, {categoryId, remember: true}, context), state);
+  return state.unsorted.reduce((next, u) => {
+    const known = findPayee(state.payees, u.key);
+    if (!known || !samePayee(u.key, key) || u.amount === null || isUnusual(known, u.amount)) {
+      return next;
+    }
+    return fileUnsorted(next, u.id, {categoryId, remember: false}, context);
+  }, state);
+}
+
+/** Files everything waiting from payees you have sorted before. */
+export function fileKnown(state: CaptureState, context: CaptureContext): CaptureState {
+  return state.unsorted.reduce((next, u) => {
+    const known = u.undone ? undefined : findPayee(state.payees, u.key);
+    if (!known || known.ask || u.amount === null || isUnusual(known, u.amount)) return next;
+    if (!context.categories.some((c) => c.id === known.categoryId && !c.archived)) return next;
+    return fileUnsorted(next, u.id, {categoryId: known.categoryId, remember: false}, context);
+  }, state);
 }
 
 /** Puts a captured expense back in the list to sort. */
@@ -189,6 +233,7 @@ export function unfile(state: CaptureState, expense: Expense): CaptureState {
         key: expense.payeeKey ?? '',
         card: expense.paymentMethodId === 'pm_debit',
         timestamp: expense.timestamp,
+        undone: true,
       },
       ...state.unsorted,
     ],
@@ -267,6 +312,13 @@ function applyPayment(
     };
   }
 
+  // You may have sorted this payee after Android read the email, so look again.
+  const known = findPayee(state.payees, op.key);
+  const exists = context.categories.some((c) => c.id === known?.categoryId && !c.archived);
+  if (known && exists && !known.ask && !isUnusual(known, amount)) {
+    const choice = {categoryId: known.categoryId, remember: known.key === op.key};
+    return fileUnsorted(queued, op.id, choice, context);
+  }
   return op.categoryId
     ? fileUnsorted(queued, op.id, {categoryId: op.categoryId, remember: true}, context)
     : queued;

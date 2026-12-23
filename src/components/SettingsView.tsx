@@ -2,7 +2,6 @@ import React, {useRef, useState} from 'react';
 import {ArrowDown, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, Plus, X} from 'lucide-react';
 import {CATEGORY_COLOR_SWATCHES} from '../data/defaults';
 import {AppSettings, Category, Expense, Payee, PaymentMethod} from '../types/expense';
-import {useBackHandler} from '../utils/backStack';
 import {
   createRandomSalt,
   exportExpensesToCsv,
@@ -16,6 +15,7 @@ import {
 import {LAST_BACKUP_KEY} from '../utils/autoBackup';
 import {isNativeApp, persist, saveTextFile} from '../utils/platform';
 import {NativeStatus, SlateTap} from '../utils/native';
+import {useScreenState} from '../utils/screenState';
 import {CaptureSettings} from './CaptureSettings';
 import {CATEGORY_ICON_OPTIONS, DynamicIcon} from './IconPicker';
 import {PayeeSheet} from './PayeeSheet';
@@ -83,8 +83,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [editingPayee, setEditingPayee] = useState<Payee | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [lastBackup, setLastBackup] = useState(() => localStorage.getItem(LAST_BACKUP_KEY));
-
-  useBackHandler(props.onClose);
 
   const sortedCategories = [...categories].sort((a, b) => a.order - b.order);
   const today = toLocalDateKey(new Date());
@@ -569,7 +567,7 @@ const FoldedSection: React.FC<{title: string; summary: string; children: React.R
   summary,
   children,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useScreenState(`open ${title}`, false);
   return (
     <section className="border-t border-white/10">
       <h2>

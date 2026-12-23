@@ -6,7 +6,11 @@ import java.text.NumberFormat;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -106,24 +110,43 @@ final class CaptureStore {
     /** The category to file this under without asking, or null to ask. */
     static String knownCategory(Context context, String key, double amount) {
         if (key.isEmpty()) return null;
-        String categoryId = null;
-        double usual = 0;
+        // Everyone this could be: what the app knows, then what was picked from notifications since.
+        Map<String, JSONObject> known = new LinkedHashMap<>();
         JSONObject payees = snapshot(context).optJSONObject("payees");
-        JSONObject payee = payees == null ? null : payees.optJSONObject(key);
-        if (payee != null) {
-            if (payee.optBoolean("ask")) return null;
-            categoryId = payee.optString("categoryId");
-            usual = payee.optDouble("max", 0);
+        if (payees != null) {
+            for (Iterator<String> keys = payees.keys(); keys.hasNext(); ) {
+                String other = keys.next();
+                if (PaymentParser.samePayee(other, key)) known.put(other, payees.optJSONObject(other));
+            }
         }
-        // A category picked from a notification counts before the app has been opened.
         JSONArray ops = ops(context);
         for (int i = 0; i < ops.length(); i++) {
             JSONObject op = ops.optJSONObject(i);
-            if (!"category".equals(op.optString("op"))) continue;
-            if (key.equals(op.optString("key"))) {
-                categoryId = op.optString("categoryId");
-                usual = Math.max(usual, op.optDouble("amount", 0));
+            String other = op.optString("key");
+            if (!"category".equals(op.optString("op")) || !PaymentParser.samePayee(other, key)) continue;
+            JSONObject before = known.get(other);
+            double max = Math.max(before == null ? 0 : before.optDouble("max", 0), op.optDouble("amount", 0));
+            try {
+                known.put(
+                    other,
+                    new JSONObject()
+                        .put("categoryId", op.optString("categoryId"))
+                        .put("ask", before != null && before.optBoolean("ask"))
+                        .put("max", max)
+                );
+            } catch (JSONException e) {
+                return null;
             }
+        }
+        if (known.containsKey(key)) known.keySet().retainAll(Collections.singleton(key));
+        String categoryId = null;
+        double usual = 0;
+        for (JSONObject payee : known.values()) {
+            String its = payee.optString("categoryId");
+            // Ask when the ones it could be are filed differently.
+            if (payee.optBoolean("ask") || (categoryId != null && !categoryId.equals(its))) return null;
+            categoryId = its;
+            usual = Math.max(usual, payee.optDouble("max", 0));
         }
         if (categoryId == null || categoryId.isEmpty() || categoryName(context, categoryId) == null) return null;
         // ₹2,000 to the chai stall is worth a question.

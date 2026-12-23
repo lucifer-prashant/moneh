@@ -4,6 +4,7 @@ import {formatCompact, formatCurrency, toLocalDateKey} from '../utils/formatters
 import {monthName, periodMonth, totalIn} from '../utils/insights';
 import {monthLabel} from '../utils/months';
 import {addDays, DateRange, daysBetween, periodRange} from '../utils/plan';
+import {useScreenState} from '../utils/screenState';
 import type {HistoryFilter} from './HistoryView';
 import {ChartSection} from './charts';
 import {CategoryIcon, Toggle} from './ui';
@@ -44,8 +45,8 @@ export const CompareMonths: React.FC<{
     return list;
   }, [expenses, settings, incomes, todayKey]);
 
-  const [picks, setPicks] = useState<string[]>([]);
-  const [sameDays, setSameDays] = useState(true);
+  const [picks, setPicks] = useScreenState<string[]>('comparePicks', []);
+  const [sameDays, setSameDays] = useScreenState('sameDays', true);
   const chosen = months.filter((m) => picks.includes(m.key));
   const [a, b] = chosen.length === 2 ? chosen : months.slice(-2);
 

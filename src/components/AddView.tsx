@@ -11,6 +11,7 @@ import {
 } from '../utils/formatters';
 import {byUse} from '../utils/insights';
 import {Plan} from '../utils/plan';
+import {useScreenState} from '../utils/screenState';
 import {DynamicIcon} from './IconPicker';
 import {Field, fieldClass, primaryButton, Sheet, TagPicker} from './ui';
 
@@ -117,14 +118,14 @@ export const AddView: React.FC<AddViewProps> = ({
   onOpenPlan,
   onOpenSettings,
 }) => {
-  const [typed, setTyped] = useState('0');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [typed, setTyped] = useScreenState('typed', '0');
+  const [selectedId, setSelectedId] = useScreenState<string | null>('selectedId', null);
   const [open, setOpen] = useState<'more' | 'payment' | null>(null);
   // Worked out once per visit, so the buttons do not swap places while you use them.
   const [ranking] = useState(() => byUse(categories, expenses, todayKey).map((c) => c.id));
-  const [customTime, setCustomTime] = useState<string | null>(null);
-  const [note, setNote] = useState('');
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [customTime, setCustomTime] = useScreenState<string | null>('customTime', null);
+  const [note, setNote] = useScreenState('note', '');
+  const [selectedTags, setSelectedTags] = useScreenState<string[]>('selectedTags', []);
   const [showDetails, setShowDetails] = useState(false);
   const [needsAmount, setNeedsAmount] = useState(false);
   const [saved, setSaved] = useState<{

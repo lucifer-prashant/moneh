@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {App as NativeApp} from '@capacitor/app';
 import {CalendarCheck, ChartNoAxesColumn, History, Plus} from 'lucide-react';
 import {AddView} from './components/AddView';
@@ -14,16 +14,34 @@ import {EmailsSheet} from './components/CaptureSettings';
 import {useExpenseStore} from './hooks/useExpenseStore';
 import {AppTab, Expense} from './types/expense';
 import {backUpToday} from './utils/autoBackup';
-import {goBack, useBackHandler} from './utils/backStack';
+import {goBack} from './utils/backStack';
 import {toLocalDateKey} from './utils/formatters';
 import {findHeadsUps, newHeadsUp} from './utils/headsUp';
 import {payeeId, payeeName} from './utils/insights';
 import {makeSnapshot, NativeStatus, ReadEmail, SlateTap} from './utils/native';
 import {makePlan, shareUntilPayday} from './utils/plan';
 import {isNativeApp} from './utils/platform';
+import {ScreenContext} from './utils/screenState';
 
 // Coming back after this long counts as opening the app again.
 const REOPEN_AFTER_MS = 60000;
+
+interface Screen {
+  id: number;
+  view: AppTab | 'settings';
+  scroll: number;
+  /** See useScreenState. */
+  kept: Record<string, unknown>;
+}
+
+const MAX_SCREENS = 50;
+let nextScreenId = 0;
+const newScreen = (view: Screen['view'], kept: Screen['kept'] = {}): Screen => ({
+  id: nextScreenId++,
+  view,
+  scroll: 0,
+  kept,
+});
 
 const TABS: Array<{id: AppTab; label: string; Icon: typeof Plus}> = [
   {id: 'add', label: 'Add', Icon: Plus},
@@ -35,14 +53,39 @@ const TABS: Array<{id: AppTab; label: string; Icon: typeof Plus}> = [
 export default function App() {
   const store = useExpenseStore();
   const {settings, todayKey, setIsUnlocked, dismissUndo} = store;
-  const [tab, setTab] = useState<AppTab>('add');
-  const [showSettings, setShowSettings] = useState(false);
-  const [filter, setFilter] = useState<HistoryFilter>(NO_FILTER);
+  /** The screens you came through. The last one is showing. */
+  const [screens, setScreens] = useState<Screen[]>(() => [newScreen('add')]);
+  const screen = screens[screens.length - 1];
+  const tab = screen.view;
+  const showSettings = tab === 'settings';
   const scroller = useRef<HTMLElement>(null);
+  const current = useRef(screens);
+  current.current = screens;
+
+  const openScreen = useCallback((view: Screen['view'], kept?: Screen['kept']) => {
+    const list = current.current;
+    const from = list[list.length - 1];
+    from.scroll = scroller.current?.scrollTop ?? 0;
+    if (from.view === view && !kept) {
+      scroller.current?.scrollTo(0, 0);
+      return;
+    }
+    setScreens([...list, newScreen(view, kept)].slice(-MAX_SCREENS));
+  }, []);
+  const openSettings = () => openScreen('settings');
+  /** Returns false when there is nothing to go back to. */
+  const back = useCallback(() => {
+    if (current.current.length < 2) return false;
+    setScreens(current.current.slice(0, -1));
+    return true;
+  }, []);
+  useLayoutEffect(() => {
+    scroller.current?.scrollTo(0, screen.scroll);
+  }, [screen]);
 
   const {pinEnabled, allowQuickEntryBypass} = settings.security;
   const locked = pinEnabled && !store.isUnlocked;
-  const showGate = locked && !(tab === 'add' && !showSettings && allowQuickEntryBypass);
+  const showGate = locked && !(tab === 'add' && allowQuickEntryBypass);
 
   const [sheet, setSheet] = useState<'sort' | 'salary' | 'salary-in' | 'plan' | null>(null);
   const [emails, setEmails] = useState<ReadEmail[] | null>(null);
@@ -69,6 +112,14 @@ export default function App() {
 
   // Android: take in what was captured, then hand back what the widget and reminders need.
   const {takeCaptures, exportFullBackup} = store;
+  // Sorting one payment can sort others, so clear their notifications too.
+  const waiting = useRef(unsorted);
+  useEffect(() => {
+    const left = new Set(unsorted.map((u) => u.id));
+    const gone = waiting.current.filter((u) => !left.has(u.id));
+    waiting.current = unsorted;
+    if (isNativeApp) gone.forEach(({id}) => void SlateTap.dismiss({id}));
+  }, [unsorted]);
   const readUpTo = useRef(0);
   const refreshNative = useCallback(async () => {
     if (isNativeApp) setNative(await SlateTap.status());
@@ -83,7 +134,13 @@ export default function App() {
           const {ops} = await SlateTap.pending();
           const fresh = ops.filter((op) => op.seq > readUpTo.current);
           if (fresh.length > 0) {
-            await takeCaptures(fresh);
+            const left = new Set((await takeCaptures(fresh)).map((u) => u.id));
+            // Android asked about these, but the app knew the answer.
+            for (const op of fresh) {
+              if (op.op === 'payment' && !op.categoryId && !left.has(op.id)) {
+                void SlateTap.dismiss({id: op.id});
+              }
+            }
             readUpTo.current = fresh[fresh.length - 1].seq;
             await SlateTap.sync({readUpTo: readUpTo.current});
           }
@@ -130,12 +187,6 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [todayKey, expenses.length, exportFullBackup]);
 
-  const openTab = useCallback((next: AppTab) => {
-    setTab(next);
-    setShowSettings(false);
-    scroller.current?.scrollTo(0, 0);
-  }, []);
-
   // After one category is corrected, offer the same for everything else from that payee.
   const [same, setSame] = useState<{ids: string[]; categoryId: string; name: string} | null>(null);
   const offerSame = (candidates: Expense[], categoryId: string, name: string) => {
@@ -160,10 +211,8 @@ export default function App() {
     );
   };
 
-  const openHistory = (patch: Partial<HistoryFilter>) => {
-    setFilter({...NO_FILTER, ...patch});
-    openTab('history');
-  };
+  const openHistory = (patch: Partial<HistoryFilter>) =>
+    openScreen('history', {filter: {...NO_FILTER, ...patch}});
 
   useEffect(() => {
     if (!store.undoState) return;
@@ -179,56 +228,55 @@ export default function App() {
         hiddenAt.current = Date.now();
       } else if (hiddenAt.current && Date.now() - hiddenAt.current >= REOPEN_AFTER_MS) {
         if (pinEnabled) setIsUnlocked(false);
-        openTab('add');
+        setScreens([newScreen('add')]);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [pinEnabled, setIsUnlocked, openTab]);
+  }, [pinEnabled, setIsUnlocked]);
 
   // Screens opened from a notification or the widget.
   useEffect(() => {
     if (!isNativeApp) return;
     const listener = SlateTap.addListener('open', ({screen}) => {
       if (screen === 'sort') {
-        openTab('history');
+        openScreen('history');
         setSheet('sort');
       } else if (screen === 'salary') {
-        openTab('month');
+        openScreen('month');
         setSheet('salary-in');
       } else if (screen === 'settings') {
-        setShowSettings(true);
+        openScreen('settings');
       } else if (
         screen === 'history' ||
         screen === 'month' ||
         screen === 'bills' ||
         screen === 'add'
       ) {
-        openTab(screen);
+        openScreen(screen);
       }
     });
     return () => {
       void listener.then((handle) => handle.remove());
     };
-  }, [openTab]);
+  }, [openScreen]);
 
-  useBackHandler(() => openTab('add'), tab !== 'add');
   useEffect(() => {
     if (!isNativeApp) return;
     const listener = NativeApp.addListener('backButton', () => {
-      if (!goBack()) void NativeApp.minimizeApp();
+      if (!goBack() && !back()) void NativeApp.minimizeApp();
     });
     return () => {
       void listener.then((handle) => handle.remove());
     };
-  }, []);
+  }, [back]);
 
   if (showGate) {
     return (
       <SecurityGate
         security={settings.security}
         onUnlock={() => setIsUnlocked(true)}
-        onBypassToQuickEntry={allowQuickEntryBypass ? () => openTab('add') : undefined}
+        onBypassToQuickEntry={allowQuickEntryBypass ? () => openScreen('add') : undefined}
       />
     );
   }
@@ -242,7 +290,7 @@ export default function App() {
   const notice = locked
     ? null
     : native?.needsSignIn
-      ? {text: 'Reconnect Gmail', onClick: () => setShowSettings(true)}
+      ? {text: 'Reconnect Gmail', onClick: openSettings}
       : unsorted.length > 0
         ? {
             text: `${unsorted.length} ${unsorted.length === 1 ? 'payment' : 'payments'} to sort`,
@@ -271,117 +319,118 @@ export default function App() {
   return (
     <div className="mx-auto flex h-[100dvh] max-w-md flex-col bg-black pt-safe text-slate-50">
       <main ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-        {showSettings ? (
-          <SettingsView
-            expenses={store.expenses}
-            categories={store.categories}
-            paymentMethods={store.paymentMethods}
-            tags={store.tags}
-            settings={settings}
-            payees={payees}
-            native={native}
-            onNativeChange={refreshNative}
-            onSavePayee={(payee) => {
-              store.savePayee(payee);
-              offerSame(
-                expenses.filter((e) => e.payeeKey === payee.key),
-                payee.categoryId,
-                payee.name,
-              );
-            }}
-            onForgetPayee={store.forgetPayee}
-            onOpenSalary={() => setSheet('salary')}
-            onUpdateSettings={store.updateSettings}
-            onUpdateSecurity={(patch) => {
-              // Whoever just set the PIN is already in.
-              if (patch.pinEnabled) setIsUnlocked(true);
-              store.updateSecurity(patch);
-            }}
-            onSaveCategory={store.saveCategory}
-            onMoveCategory={store.moveCategoryOrder}
-            onSavePaymentMethod={store.savePaymentMethod}
-            onAddTag={store.addTag}
-            onRemoveTag={store.removeTag}
-            onExportBackup={store.exportFullBackup}
-            onImportBackup={store.importFullBackup}
-            onLoadSampleData={store.loadSampleData}
-            onClearAllExpenses={store.clearAllExpenses}
-            onClose={() => setShowSettings(false)}
-          />
-        ) : tab === 'add' ? (
-          <AddView
-            expenses={expenses}
-            todayKey={todayKey}
-            onPaymentMethodChange={(defaultPaymentMethodId) =>
-              store.updateSettings({defaultPaymentMethodId})
-            }
-            categories={store.activeCategories}
-            paymentMethods={store.activePaymentMethods}
-            tags={store.tags}
-            settings={settings}
-            plan={plan}
-            spentToday={spentToday}
-            notice={notice}
-            historyLocked={locked}
-            onSave={(input) => {
-              const {expense, crossedAlerts} = store.addExpense(input);
-              return {
-                crossedAlerts,
-                headsUp: newHeadsUp(headsUps, findAlerts([expense, ...expenses])),
-              };
-            }}
-            onUndo={store.performUndo}
-            onOpenToday={() => openHistory({from: todayKey, to: todayKey})}
-            onOpenPlan={() => setSheet('plan')}
-            onOpenSettings={() => setShowSettings(true)}
-          />
-        ) : tab === 'history' ? (
-          <HistoryView
-            expenses={store.expenses}
-            categories={store.categories}
-            paymentMethods={store.paymentMethods}
-            tags={store.tags}
-            payees={payees}
-            settings={settings}
-            unsortedCount={unsorted.length}
-            onSort={() => setSheet('sort')}
-            filter={filter}
-            onFilterChange={setFilter}
-            onUpdate={updateExpense}
-            onDelete={store.deleteExpense}
-          />
-        ) : tab === 'month' ? (
-          <InsightsView
-            expenses={store.expenses}
-            categories={store.categories}
-            paymentMethods={store.paymentMethods}
-            payees={payees}
-            settings={settings}
-            todayKey={todayKey}
-            onOpenHistory={openHistory}
-            incomes={incomes}
-            plan={plan}
-            headsUps={headsUps}
-            unsorted={unsorted}
-            onSort={() => setSheet('sort')}
-            onOpenPlan={() => setSheet('plan')}
-            onSetSalary={() => setSheet('salary')}
-          />
-        ) : (
-          <BillsView
-            expenses={expenses}
-            rules={store.recurringRules}
-            dueRules={store.dueRecurringRules}
-            categories={store.categories}
-            paymentMethods={store.paymentMethods}
-            settings={settings}
-            todayKey={todayKey}
-            onSaveRule={store.saveRecurringRule}
-            onDeleteRule={store.deleteRecurringRule}
-            onMarkPaid={store.markRecurringPaid}
-            onSkip={store.skipRecurringThisMonth}
-          />
-        )}
+        <ScreenContext.Provider key={screen.id} value={screen.kept}>
+          {showSettings ? (
+            <SettingsView
+              expenses={store.expenses}
+              categories={store.categories}
+              paymentMethods={store.paymentMethods}
+              tags={store.tags}
+              settings={settings}
+              payees={payees}
+              native={native}
+              onNativeChange={refreshNative}
+              onSavePayee={(payee) => {
+                store.savePayee(payee);
+                offerSame(
+                  expenses.filter((e) => e.payeeKey === payee.key),
+                  payee.categoryId,
+                  payee.name,
+                );
+              }}
+              onForgetPayee={store.forgetPayee}
+              onOpenSalary={() => setSheet('salary')}
+              onUpdateSettings={store.updateSettings}
+              onUpdateSecurity={(patch) => {
+                // Whoever just set the PIN is already in.
+                if (patch.pinEnabled) setIsUnlocked(true);
+                store.updateSecurity(patch);
+              }}
+              onSaveCategory={store.saveCategory}
+              onMoveCategory={store.moveCategoryOrder}
+              onSavePaymentMethod={store.savePaymentMethod}
+              onAddTag={store.addTag}
+              onRemoveTag={store.removeTag}
+              onExportBackup={store.exportFullBackup}
+              onImportBackup={store.importFullBackup}
+              onLoadSampleData={store.loadSampleData}
+              onClearAllExpenses={store.clearAllExpenses}
+              onClose={back}
+            />
+          ) : tab === 'add' ? (
+            <AddView
+              expenses={expenses}
+              todayKey={todayKey}
+              onPaymentMethodChange={(defaultPaymentMethodId) =>
+                store.updateSettings({defaultPaymentMethodId})
+              }
+              categories={store.activeCategories}
+              paymentMethods={store.activePaymentMethods}
+              tags={store.tags}
+              settings={settings}
+              plan={plan}
+              spentToday={spentToday}
+              notice={notice}
+              historyLocked={locked}
+              onSave={(input) => {
+                const {expense, crossedAlerts} = store.addExpense(input);
+                return {
+                  crossedAlerts,
+                  headsUp: newHeadsUp(headsUps, findAlerts([expense, ...expenses])),
+                };
+              }}
+              onUndo={store.performUndo}
+              onOpenToday={() => openHistory({from: todayKey, to: todayKey})}
+              onOpenPlan={() => setSheet('plan')}
+              onOpenSettings={openSettings}
+            />
+          ) : tab === 'history' ? (
+            <HistoryView
+              expenses={store.expenses}
+              categories={store.categories}
+              paymentMethods={store.paymentMethods}
+              tags={store.tags}
+              payees={payees}
+              settings={settings}
+              unsortedCount={unsorted.length}
+              onSort={() => setSheet('sort')}
+              onUpdate={updateExpense}
+              onDelete={store.deleteExpense}
+            />
+          ) : tab === 'month' ? (
+            <InsightsView
+              expenses={store.expenses}
+              categories={store.categories}
+              paymentMethods={store.paymentMethods}
+              payees={payees}
+              settings={settings}
+              todayKey={todayKey}
+              onOpenHistory={openHistory}
+              incomes={incomes}
+              plan={plan}
+              headsUps={headsUps}
+              onHideHeadsUps={(hiddenHeadsUps) => store.updateSettings({hiddenHeadsUps})}
+              unsorted={unsorted}
+              onSort={() => setSheet('sort')}
+              onOpenPlan={() => setSheet('plan')}
+              onSetSalary={() => setSheet('salary')}
+            />
+          ) : (
+            <BillsView
+              expenses={expenses}
+              rules={store.recurringRules}
+              dueRules={store.dueRecurringRules}
+              categories={store.categories}
+              paymentMethods={store.paymentMethods}
+              settings={settings}
+              todayKey={todayKey}
+              onSaveRule={store.saveRecurringRule}
+              onDeleteRule={store.deleteRecurringRule}
+              onMarkPaid={store.markRecurringPaid}
+              onSkip={store.skipRecurringThisMonth}
+            />
+          )}
+        </ScreenContext.Provider>
       </main>
 
       {showUndo && (
@@ -408,12 +457,10 @@ export default function App() {
           settings={settings}
           onSort={(id, choice) => {
             store.sortPayment(id, choice);
-            if (isNativeApp) void SlateTap.dismiss({id});
             if (unsorted.length === 1) closeSheet();
           }}
           onDismiss={(ids) => {
             store.dismissPayments(ids);
-            if (isNativeApp) ids.forEach((id) => void SlateTap.dismiss({id}));
             if (unsorted.length === ids.length) closeSheet();
           }}
           onClose={closeSheet}
@@ -489,8 +536,12 @@ export default function App() {
                 type="button"
                 aria-current={tab === id ? 'page' : undefined}
                 onClick={() => {
-                  if (id === 'history') setFilter(NO_FILTER);
-                  openTab(id);
+                  // Tapping History again clears its search and filters.
+                  if (id === 'history' && tab === id) {
+                    setScreens([...screens.slice(0, -1), newScreen(id)]);
+                  } else {
+                    openScreen(id);
+                  }
                 }}
                 className={`relative flex flex-col items-center justify-center gap-0.5 text-xs font-medium ${
                   tab === id ? 'text-emerald-400' : 'text-slate-400'

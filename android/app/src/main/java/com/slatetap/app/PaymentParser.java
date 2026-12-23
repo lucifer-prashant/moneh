@@ -56,6 +56,9 @@ final class PaymentParser {
     private static final Pattern REFERENCE = Pattern.compile("reference\\s+(?:no\\.?|number)\\s*(?:is)?\\s*:?\\s*(\\d{8,})(?!\\d|…)", FLAGS);
     private static final Pattern PAID_SUBJECT = Pattern.compile("you have done a UPI txn", FLAGS);
 
+    /** At least this much of a UPI ID must be showing before it can identify anyone. */
+    private static final int MIN_VPA = 4;
+
     private PaymentParser() {}
 
     /** True for wording this class does not know, in an email that mentions an amount. */
@@ -136,6 +139,22 @@ final class PaymentParser {
             .trim()
             .replaceAll("^(?:mr|mrs|ms|miss|dr|shri|smt|m s) (?=\\S)", "");
         return name.isEmpty() && vpa.isEmpty() ? "" : name + "|" + vpa;
+    }
+
+    /** The same rule as samePayee in capture.ts. The bank does not write a payee the same way every time. */
+    static boolean samePayee(String a, String b) {
+        if (a.isEmpty() || b.isEmpty()) return false;
+        if (a.equals(b)) return true;
+        String[] first = a.split("\\|", 2);
+        String[] second = b.split("\\|", 2);
+        if (!first[0].isEmpty() && first[0].equals(second[0])) return true;
+        String idA = first.length > 1 ? first[1] : "";
+        String idB = second.length > 1 ? second[1] : "";
+        return (
+            Math.min(idA.split("@", 2)[0].length(), idB.split("@", 2)[0].length()) >= MIN_VPA &&
+            (idA.endsWith(idB) || idB.endsWith(idA)) &&
+            (first[0].startsWith(second[0]) || second[0].startsWith(first[0]))
+        );
     }
 
     private static double money(String digits) {

@@ -3,7 +3,7 @@ import {test, expect} from 'bun:test';
 import {paydayIn, makePlan, periodRange, expectedAmount, upcomingBills, shareUntilPayday} from '../src/utils/plan';
 import {makeInsights, spanRange} from '../src/utils/insights';
 import {findHeadsUps} from '../src/utils/headsUp';
-import {applyCaptures, fileRest, fileUnsorted, CaptureState} from '../src/utils/capture';
+import {applyCaptures, fileKnown, fileRest, fileUnsorted, samePayee, CaptureState} from '../src/utils/capture';
 const cats:any=[{id:'cat_food',name:'Food',order:0},{id:'cat_chai',name:'Chai',order:1},{id:'cat_subs',name:'Subs',order:2}];
 const pms:any=[{id:'pm_upi'},{id:'pm_debit'}];
 const now=new Date(2026,11,23,12); const ctx={categories:cats,paymentMethods:pms,now};
@@ -131,7 +131,9 @@ test('old payments: matched to typed ones by day, and never change a bill', () =
   const old = {old: true, at: morning};
   const link = (es: any[], ops: any[]) => applyCaptures({...empty, expenses: es}, ops, ctx);
   expect(link([typed({})], [pay(1, '1', 20, old)]).unsorted.length).toBe(0);
-  expect(link([typed({})], [pay(1, '1', 20, old), pay(2, '2', 20, old)]).unsorted.length).toBe(1);
+  // The typed one says who this is, so the next one files itself.
+  const two = link([typed({})], [pay(1, '1', 20, old), pay(2, '2', 20, old)]);
+  expect([two.unsorted.length, two.expenses.length]).toEqual([0, 2]);
   expect(link([typed({paymentMethodId: 'pm_cash'})], [pay(1, '1', 20, old)]).unsorted.length).toBe(1);
   expect(link([typed({})], [pay(1, '1', 20, {at: morning})]).unsorted.length).toBe(1);
   const bills = {...empty, rules: [rule({amount: 249, payeeKey: 'demo tv|', lastProcessedMonth: '2026-12'})]};
@@ -145,4 +147,37 @@ test('tagging one files the rest from that payee, but not an unusual amount', ()
   s = fileRest(s, 'asha demo|demo@okbank', 'cat_chai', ctx);
   expect(s.expenses.map((e) => e.amount).sort((a, b) => a - b)).toEqual([20, 30]);
   expect(s.unsorted.map((u) => u.id).sort()).toEqual(['3', '4']);
+});
+
+const KEY = 'asha demo|demo@okbank';
+const chai = {key: KEY, name: 'Chai', categoryId: 'cat_chai', ask: false, max: 20};
+test('a payment read just before its payee was sorted is filed when it arrives', () => {
+  const s = applyCaptures({...empty, payees: [chai]}, [pay(1, '1', 30, {old: true})], ctx);
+  expect(s.unsorted).toEqual([]);
+  expect(s.expenses[0]).toMatchObject({categoryId: 'cat_chai', note: 'Chai', amount: 30});
+});
+test('the same payee written differently', () => {
+  expect(samePayee(KEY, 'asha demo|asha@otherbank')).toBe(true);
+  expect(samePayee(KEY, 'asha demo|')).toBe(true);
+  expect(samePayee('asha demo|ashademo@okbank', 'asha de|demo@okbank')).toBe(true);
+  expect(samePayee(KEY, 'ravi demo|demo@okbank')).toBe(false);
+  expect(samePayee('one|mo@okbank', '|mo@okbank')).toBe(false);
+  expect(samePayee('', '')).toBe(false);
+  const other = {...chai, key: 'asha demo|x@y', categoryId: 'cat_food'};
+  const ops = [pay(1, '1', 30, {key: 'asha demo|new@bank'})];
+  expect(applyCaptures({...empty, payees: [chai]}, ops, ctx).unsorted).toEqual([]);
+  // Two people with one name, filed differently.
+  expect(applyCaptures({...empty, payees: [chai, other]}, ops, ctx).unsorted.length).toBe(1);
+});
+test('payments already waiting are filed once their payee is known', () => {
+  const waiting = applyCaptures(
+    empty,
+    [pay(1, '1', 30), pay(2, '2', 40, {key: 'asha demo|new@bank'}), pay(3, '3', 900), pay(4, '4', 9, {key: 'other|'}), pay(5, '5', 25)],
+    ctx,
+  ).unsorted.map((u) => (u.id === '5' ? {...u, undone: true} : u));
+  const s = fileKnown({...empty, payees: [chai], unsorted: waiting}, ctx);
+  expect(s.expenses.map((e) => e.id).sort()).toEqual(['cap_1', 'cap_2']);
+  expect(s.unsorted.map((u) => u.id).sort()).toEqual(['3', '4', '5']);
+  expect(s.payees).toEqual([chai]);
+  expect(fileKnown({...empty, payees: [{...chai, ask: true}], unsorted: waiting}, ctx).unsorted.length).toBe(5);
 });

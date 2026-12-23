@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {ChevronLeft, ChevronRight, SlidersHorizontal, X} from 'lucide-react';
+import {Bell, ChevronLeft, ChevronRight, ChevronUp, SlidersHorizontal, X} from 'lucide-react';
 import {
   AppSettings,
   Category,
@@ -34,6 +34,7 @@ import {
 import type {HeadsUp} from '../utils/headsUp';
 import {monthLabel} from '../utils/months';
 import {addDays, DateRange, daysBetween, periodRange, Plan} from '../utils/plan';
+import {useScreenState} from '../utils/screenState';
 import {BarChart, ChartSection, PaceChart, ShareRow} from './charts';
 import {CompareMonths} from './CompareMonths';
 import type {HistoryFilter} from './HistoryView';
@@ -69,6 +70,7 @@ interface InsightsViewProps {
   incomes: Income[];
   plan: Plan | null;
   headsUps: HeadsUp[];
+  onHideHeadsUps: (keys: string[]) => void;
   unsorted: UnsortedPayment[];
   onSort: () => void;
   todayKey: string;
@@ -86,6 +88,7 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   incomes,
   plan,
   headsUps,
+  onHideHeadsUps,
   unsorted,
   onSort,
   todayKey,
@@ -93,18 +96,18 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
   onOpenPlan,
   onSetSalary,
 }) => {
-  const [span, setSpan] = useState<Span>(1);
-  const [offset, setOffset] = useState(0);
-  const [comparing, setComparing] = useState(false);
-  const [dates, setDates] = useState(NO_DATES);
-  const [filter, setFilter] = useState<InsightFilter>(NO_INSIGHT_FILTER);
+  const [span, setSpan] = useScreenState<Span>('span', 1);
+  const [offset, setOffset] = useScreenState('offset', 0);
+  const [comparing, setComparing] = useScreenState('comparing', false);
+  const [dates, setDates] = useScreenState('dates', NO_DATES);
+  const [filter, setFilter] = useScreenState<InsightFilter>('filter', NO_INSIGHT_FILTER);
   const [openRow, setOpenRow] = useState<'category' | 'payee' | 'payment' | null>(null);
   const [showFilter, setShowFilter] = useState(false);
-  const [pickedPace, setPickedPace] = useState<number | null>(null);
-  const [pickedBar, setPickedBar] = useState<string | null>(null);
-  const [pickedWeekday, setPickedWeekday] = useState<string | null>(null);
-  const [pickedMonth, setPickedMonth] = useState<string | null>(null);
-  const [allPayees, setAllPayees] = useState(false);
+  const [pickedPace, setPickedPace] = useScreenState<number | null>('pickedPace', null);
+  const [pickedBar, setPickedBar] = useScreenState<string | null>('pickedBar', null);
+  const [pickedWeekday, setPickedWeekday] = useScreenState<string | null>('pickedWeekday', null);
+  const [pickedMonth, setPickedMonth] = useScreenState<string | null>('pickedMonth', null);
+  const [allPayees, setAllPayees] = useScreenState('allPayees', false);
 
   const custom: DateRange | null =
     dates.from && dates.to && dates.from <= dates.to
@@ -188,6 +191,10 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
     custom !== null;
 
   const showPlan = isCurrent && span === 1 && !isFiltered;
+  const alerts = showPlan && !comparing ? headsUps : [];
+  const alertKeys = alerts.map((h) => `${range.from} ${h.key}`);
+  // Folded away until there is a new one.
+  const alertsOpen = alertKeys.some((key) => !settings.hiddenHeadsUps?.includes(key));
 
   const clearPicks = () => {
     setPickedPace(null);
@@ -232,16 +239,29 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
     <div className="px-4 pt-2 pb-8">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Insights</h1>
-        <button
-          type="button"
-          aria-label="Filter"
-          onClick={() => setShowFilter(true)}
-          className={`flex h-11 w-11 items-center justify-center rounded-xl ${
-            isFiltered ? 'bg-emerald-500 text-black' : 'bg-[#14181F] text-slate-200'
-          }`}
-        >
-          <SlidersHorizontal className="h-5 w-5" />
-        </button>
+        <div className="flex gap-2">
+          {alerts.length > 0 && !alertsOpen && (
+            <button
+              type="button"
+              aria-label="Show alerts"
+              onClick={() => onHideHeadsUps([])}
+              className="flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl bg-[#14181F] px-3 text-sm font-semibold text-amber-300"
+            >
+              <Bell className="h-5 w-5" />
+              {alerts.length}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Filter"
+            onClick={() => setShowFilter(true)}
+            className={`flex h-11 w-11 items-center justify-center rounded-xl ${
+              isFiltered ? 'bg-emerald-500 text-black' : 'bg-[#14181F] text-slate-200'
+            }`}
+          >
+            <SlidersHorizontal className="h-5 w-5" />
+          </button>
+        </div>
       </div>
 
       <div
@@ -374,27 +394,36 @@ export const InsightsView: React.FC<InsightsViewProps> = ({
             )}
           </section>
 
-          {showPlan &&
-            headsUps.map((h) => (
+          {alertsOpen && (
+            <div className="mt-4 rounded-xl bg-amber-300/10">
               <button
-                key={h.key}
                 type="button"
-                onClick={() =>
-                  open(
-                    h.categoryId
-                      ? {categoryId: h.categoryId}
-                      : {payee: h.payee ?? '', from: '', to: ''},
-                  )
-                }
-                className="mt-4 flex w-full items-center justify-between gap-3 rounded-xl bg-amber-300/10 px-4 py-3 text-left"
+                aria-label="Hide alerts"
+                onClick={() => onHideHeadsUps(alertKeys)}
+                className="flex min-h-[44px] w-full items-center justify-between px-4 text-sm text-slate-300"
               >
-                <span className="min-w-0">
+                {alerts.length === 1 ? '1 alert' : `${alerts.length} alerts`}
+                <ChevronUp className="h-5 w-5 text-amber-300" />
+              </button>
+              {alerts.map((h) => (
+                <button
+                  key={h.key}
+                  type="button"
+                  onClick={() =>
+                    open(
+                      h.categoryId
+                        ? {categoryId: h.categoryId}
+                        : {payee: h.payee ?? '', from: '', to: ''},
+                    )
+                  }
+                  className="block w-full px-4 pb-3 text-left"
+                >
                   <span className="block text-sm font-semibold text-amber-300">{h.text}</span>
                   <span className="block text-[13px] text-slate-300">{h.detail}</span>
-                </span>
-                <ChevronRight className="h-4 w-4 shrink-0 text-amber-300" />
-              </button>
-            ))}
+                </button>
+              ))}
+            </div>
+          )}
 
           {showPlan && plan && (
             <button type="button" onClick={onOpenPlan} className="mt-6 block w-full text-left">

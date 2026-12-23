@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
 import {AppSettings, Category, Payee, UnsortedPayment} from '../types/expense';
-import {tidyName} from '../utils/capture';
+import {findPayee, isUnusual, samePayee, tidyName} from '../utils/capture';
 import {
   formatCurrency,
   formatDateFriendly,
@@ -32,9 +32,7 @@ export const SortSheet: React.FC<SortSheetProps> = ({payments, onClose, ...rest}
         <SortOne
           key={payment.id}
           payment={payment}
-          others={payments.filter(
-            (p) => payment.key && p.key === payment.key && p.id !== payment.id,
-          )}
+          others={payments.filter((p) => p.id !== payment.id && samePayee(p.key, payment.key))}
           {...rest}
         />
       ) : (
@@ -62,9 +60,7 @@ const SortOne: React.FC<
     others: UnsortedPayment[];
   }
 > = ({payment, others, payees, categories, settings, onSort, onDismiss}) => {
-  const known =
-    payees.find((p) => p.key === payment.key) ??
-    payees.find((p) => payment.key && p.key.split('|')[0] === payment.key.split('|')[0]);
+  const known = findPayee(payees, payment.key) ?? payees.find((p) => samePayee(p.key, payment.key));
   const [name, setName] = useState(known?.name || tidyName(payment.payee));
   const [remember, setRemember] = useState(!known?.ask);
   const [amount, setAmount] = useState('');
@@ -114,6 +110,10 @@ const SortOne: React.FC<
             known &&
             known.name !== tidyName(payment.payee) &&
             ` · ${tidyName(payment.payee)}`}
+          {known &&
+            payment.amount !== null &&
+            isUnusual(known, payment.amount) &&
+            ' · more than usual'}
         </p>
       </div>
       <Field label="Paid to">

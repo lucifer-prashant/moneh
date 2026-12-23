@@ -145,6 +145,24 @@ public class CaptureFlowTest {
     }
 
     @Test
+    public void knowsAPayeeWithAnotherUpiId() throws Exception {
+        CaptureStore.saveSnapshot(
+            context,
+            CaptureStore.snapshot(context).put(
+                "payees",
+                new JSONObject().put("asha demo|asha@otherbank", new JSONObject().put("categoryId", "cat_chai").put("max", 20))
+            )
+        );
+        assertEquals("cat_chai", CaptureStore.knownCategory(context, "asha demo|demo@okbank", 30));
+        assertNull(CaptureStore.knownCategory(context, "ravi demo|demo@okbank", 30));
+        JSONObject snapshot = CaptureStore.snapshot(context);
+        snapshot.getJSONObject("payees").put("asha demo|x@y", new JSONObject().put("categoryId", "cat_food").put("max", 20));
+        CaptureStore.saveSnapshot(context, snapshot);
+        assertNull(CaptureStore.knownCategory(context, "asha demo|demo@okbank", 30));
+        assertEquals("cat_chai", CaptureStore.knownCategory(context, "asha demo|asha@otherbank", 30));
+    }
+
+    @Test
     public void unusualAmountAsks() throws Exception {
         JSONObject snapshot = CaptureStore.snapshot(context);
         snapshot.getJSONObject("payees").put(
