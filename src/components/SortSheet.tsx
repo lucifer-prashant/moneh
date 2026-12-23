@@ -1,6 +1,14 @@
 import React, {useState} from 'react';
 import {AppSettings, Category, Payee, UnsortedPayment} from '../types/expense';
-import {findPayee, isUnusual, samePayee, tidyName} from '../utils/capture';
+import {
+  findPayee,
+  isAlike,
+  isUnusual,
+  nameOf,
+  samePayee,
+  shopName,
+  tidyName,
+} from '../utils/payees';
 import {
   formatCurrency,
   formatDateFriendly,
@@ -49,8 +57,9 @@ function nextToSort(payments: UnsortedPayment[]): UnsortedPayment | undefined {
   const newest = [...payments].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   if (newest[0] && Date.now() - new Date(newest[0].timestamp).getTime() < NEW_MS) return newest[0];
   const waiting = new Map<string, number>();
-  for (const p of payments) waiting.set(p.key, (waiting.get(p.key) ?? 0) + (p.key ? 1 : 0));
-  return newest.sort((a, b) => (waiting.get(b.key) ?? 0) - (waiting.get(a.key) ?? 0))[0];
+  const who = (p: UnsortedPayment) => shopName(nameOf(p.key)) || p.key;
+  for (const p of payments) waiting.set(who(p), (waiting.get(who(p)) ?? 0) + (p.key ? 1 : 0));
+  return newest.sort((a, b) => (waiting.get(who(b)) ?? 0) - (waiting.get(who(a)) ?? 0))[0];
 }
 
 const SortOne: React.FC<
@@ -60,7 +69,7 @@ const SortOne: React.FC<
     others: UnsortedPayment[];
   }
 > = ({payment, others, payees, categories, settings, onSort, onDismiss}) => {
-  const known = findPayee(payees, payment.key) ?? payees.find((p) => samePayee(p.key, payment.key));
+  const known = findPayee(payees, payment.key) ?? payees.find((p) => isAlike(p, payment.key));
   const [name, setName] = useState(known?.name || tidyName(payment.payee));
   const [remember, setRemember] = useState(!known?.ask);
   const [amount, setAmount] = useState('');

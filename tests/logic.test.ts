@@ -3,7 +3,9 @@ import {test, expect} from 'bun:test';
 import {paydayIn, makePlan, periodRange, expectedAmount, upcomingBills, shareUntilPayday} from '../src/utils/plan';
 import {makeInsights, spanRange} from '../src/utils/insights';
 import {findHeadsUps} from '../src/utils/headsUp';
-import {applyCaptures, fileKnown, fileRest, fileUnsorted, samePayee, CaptureState} from '../src/utils/capture';
+import {applyCaptures, fileKnown, fileRest, fileUnsorted, CaptureState} from '../src/utils/capture';
+import {moveInstamart} from '../src/utils/corrections';
+import {findDuplicates, findPayee, joinPayees, mergePayees, rememberPayee, samePayee, separatePayee, shopName, tidyName} from '../src/utils/payees';
 const cats:any=[{id:'cat_food',name:'Food',order:0},{id:'cat_chai',name:'Chai',order:1},{id:'cat_subs',name:'Subs',order:2}];
 const pms:any=[{id:'pm_upi'},{id:'pm_debit'}];
 const now=new Date(2026,11,23,12); const ctx={categories:cats,paymentMethods:pms,now};
@@ -180,4 +182,58 @@ test('payments already waiting are filed once their payee is known', () => {
   expect(s.unsorted.map((u) => u.id).sort()).toEqual(['3', '4', '5']);
   expect(s.payees).toEqual([chai]);
   expect(fileKnown({...empty, payees: [{...chai, ask: true}], unsorted: waiting}, ctx).unsorted.length).toBe(5);
+});
+
+const shop = (key: string, name: string, categoryId = 'cat_food', x: any = {}) => ({key, name, categoryId, ask: false, max: 100, ...x});
+test('company endings do not make a new shop', () => {
+  for (const n of ['zomato', 'zomato ltd', 'zomato limited', 'zomato media private limited', 'zomato pvt ltd', 'zomato private lim'])
+    expect(shopName(n)).toBe('zomato');
+  expect(shopName('swiggy instamart private limited')).toBe('swiggy instamart');
+  expect(shopName('swiggy instamart grocery1')).toBe('swiggy instamart');
+  for (const n of ['the 99', 'swiggy', 'asha rao', 'demo media', 'limited']) expect(shopName(n)).toBe(n);
+  expect(tidyName('ZOMATO PVT LTD')).toBe('Zomato');
+  expect(samePayee('swiggy ltd|', 'swiggy instamart|')).toBe(false);
+  expect(samePayee('asha rao|', 'asha rani|')).toBe(false);
+});
+const instamart = [
+  shop('swiggy instamart|a@x', 'Swiggy Instamart'), shop('swiggy instamart|b@y', 'Swiggy Instamart', 'cat_food', {max: 900}),
+  shop('swiggy instamart private limited|', 'Swiggy Instamart Private Limited'), shop('swiggy instamart grocery1|', 'Swiggy Instamart Grocery1', 'cat_groceries'),
+  shop('swiggy ltd|a@x', 'Swiggy Ltd'), shop('swiggy ltd|b@y', 'Swiggy Ltd'), shop('zomato media private limited|', 'Zomato Media Private Limited'), shop('zomato|', 'Zomato'),
+];
+test('duplicates merge into one entry, and different categories are left to choose', () => {
+  const merged = mergePayees(instamart);
+  expect(merged.map((p) => [p.name, p.categoryId, 1 + (p.also?.length ?? 0)])).toEqual([
+    ['Swiggy Instamart', 'cat_food', 3], ['Swiggy Instamart Grocery1', 'cat_groceries', 1], ['Swiggy', 'cat_food', 2], ['Zomato', 'cat_food', 2],
+  ]);
+  expect(merged[0].max).toBe(900);
+  expect(mergePayees(merged)).toBe(merged);
+  const [group, ...none] = findDuplicates(merged);
+  expect([group.length, none.length]).toEqual([2, 0]);
+  expect(findPayee(merged, 'swiggy instamart|new@z')).toBeUndefined();
+  const joined = joinPayees(merged, group, 'cat_groceries');
+  expect(joined.length).toBe(3);
+  expect(joined[0]).toMatchObject({name: 'Swiggy Instamart', categoryId: 'cat_groceries'});
+  expect(findPayee(joined, 'swiggy instamart|new@z')).toBe(joined[0]);
+  const apart = merged.map((p) => (group.includes(p) ? {...p, apart: true} : p));
+  expect(findDuplicates(apart)).toEqual([]);
+  expect(mergePayees(apart)).toBe(apart);
+});
+test('two people with one name can be told apart', () => {
+  const named = [shop('asha rao|a@x', 'Chai'), shop('asha rao|b@y', 'Tailor')];
+  expect(mergePayees(named)).toBe(named);
+  const [one] = mergePayees([shop('asha rao|a@x', 'Asha Rao'), shop('asha rao|b@y', 'Asha Rao')]);
+  const two = separatePayee([one], one, 'asha rao|b@y');
+  expect(two.map((p) => p.key)).toEqual(['asha rao|a@x', 'asha rao|b@y']);
+  expect(mergePayees(two)).toBe(two);
+  const changed = rememberPayee(two, 'asha rao|b@y', {categoryId: 'cat_chai', amount: 10});
+  expect(changed.map((p) => p.categoryId)).toEqual(['cat_food', 'cat_chai']);
+});
+test('Instamart moves to groceries, and Swiggy stays', () => {
+  const es = [
+    exp({id: '1', payeeKey: 'swiggy instamart|a@x'}), exp({id: '2', payeeKey: 'swiggy instamart private limited|q@z'}), exp({id: '3', note: 'swiggy instamart'}),
+    exp({id: '4', payeeKey: 'swiggy ltd|a@x'}), exp({id: '5', payeeKey: 'swiggy instamart|a@x', categoryId: 'cat_chai'}), exp({id: '6'}),
+  ];
+  const {moved, payees} = moveInstamart(es, instamart);
+  expect(moved.map((e) => e.id)).toEqual(['1', '2', '3']);
+  expect(payees.map((p) => [p.name, p.categoryId])).toEqual([['Swiggy Instamart', 'cat_groceries'], ['Swiggy', 'cat_food'], ['Zomato', 'cat_food']]);
 });

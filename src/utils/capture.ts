@@ -8,6 +8,7 @@ import {
 } from '../types/expense';
 import {toLocalDateKey} from './formatters';
 import {billDay, shiftMonth} from './months';
+import {findPayee, isUnusual, keysOf, nameOf, rememberPayee, samePayee, tidyName} from './payees';
 import {daysBetween} from './plan';
 
 /** What the Android side saw while the app was closed. See CaptureStore.java. */
@@ -46,72 +47,10 @@ const SAME_PAYMENT_MS = 20 * 60 * 1000;
 export const capturedId = (id: string) => `cap_${id}`;
 export const isCaptured = (expense: Expense) => expense.id.startsWith('cap_');
 
-/** "Mrs ASHA RAO" becomes "Asha Rao". */
-export function tidyName(raw: string): string {
-  const name = raw.replace(/^(mr|mrs|ms|miss|dr|shri|smt|m\/s)\.?\s+(?=\S)/i, '').trim();
-  if (name !== name.toUpperCase() && name !== name.toLowerCase()) return name;
-  return name
-    .toLowerCase()
-    .replace(/(^|[\s.&-])(\p{L})/gu, (_, gap, letter) => gap + letter.toUpperCase());
-}
-
-export function rememberPayee(
-  payees: Payee[],
-  key: string,
-  patch: {name?: string; categoryId: string; amount: number},
-): Payee[] {
-  if (!key) return payees;
-  const known = payees.find((p) => p.key === key);
-  const next: Payee = {
-    key,
-    name: patch.name || known?.name || '',
-    categoryId: patch.categoryId,
-    ask: known?.ask ?? false,
-    max: Math.max(known?.max ?? 0, patch.amount),
-  };
-  return known ? payees.map((p) => (p.key === key ? next : p)) : [...payees, next];
-}
-
-/** At least this much of a UPI ID must be showing before it can identify anyone. */
-const MIN_VPA = 4;
-
-/**
- * True when two keys look like the same payee. The bank does not write a payee the same way every
- * time: people have several UPI IDs, and the visible part of an ID and the name both get cut off.
- * PaymentParser.samePayee does the same on the Android side.
- */
-export function samePayee(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const [nameA, idA = ''] = a.split('|');
-  const [nameB, idB = ''] = b.split('|');
-  if (nameA && nameA === nameB) return true;
-  const visible = (id: string) => id.split('@')[0].length;
-  return (
-    Math.min(visible(idA), visible(idB)) >= MIN_VPA &&
-    (idA.endsWith(idB) || idB.endsWith(idA)) &&
-    (nameA.startsWith(nameB) || nameB.startsWith(nameA))
-  );
-}
-
-/** Who a key belongs to. Nobody, if the ones it could be are filed differently. */
-export function findPayee(payees: Payee[], key: string): Payee | undefined {
-  const exact = payees.find((p) => p.key === key);
-  if (exact) return exact;
-  const alike = payees.filter((p) => samePayee(p.key, key));
-  if (alike.some((p) => p.ask || p.categoryId !== alike[0].categoryId)) return undefined;
-  return alike.sort((a, b) => b.max - a.max)[0];
-}
-
-/** ₹2,000 to the chai stall is worth a question. */
-export const isUnusual = (payee: Payee, amount: number) => amount > 500 && amount > payee.max * 3;
-
 function paymentMethodFor(card: boolean, {paymentMethods}: CaptureContext): string {
   const wanted = card ? 'pm_debit' : 'pm_upi';
   return (paymentMethods.find((p) => p.id === wanted) ?? paymentMethods[0])?.id ?? '';
 }
-
-const nameOf = (key: string) => key.split('|')[0];
 
 function matchBill(rules: RecurringRule[], key: string): RecurringRule | undefined {
   if (!key) return undefined;
@@ -275,7 +214,7 @@ function applyPayment(
           toLocalDateKey(e.timestamp) === toLocalDateKey(timestamp))),
   );
   if (typed) {
-    const known = state.payees.some((p) => p.key === op.key);
+    const known = findPayee(state.payees, op.key);
     return {
       ...state,
       expenses: state.expenses.map((e) => (e.id === typed.id ? {...e, payeeKey: op.key} : e)),
@@ -316,7 +255,7 @@ function applyPayment(
   const known = findPayee(state.payees, op.key);
   const exists = context.categories.some((c) => c.id === known?.categoryId && !c.archived);
   if (known && exists && !known.ask && !isUnusual(known, amount)) {
-    const choice = {categoryId: known.categoryId, remember: known.key === op.key};
+    const choice = {categoryId: known.categoryId, remember: keysOf(known).includes(op.key)};
     return fileUnsorted(queued, op.id, choice, context);
   }
   return op.categoryId

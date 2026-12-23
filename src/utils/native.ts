@@ -3,6 +3,7 @@ import {AppSettings, Category, Expense, Income, Payee, RecurringRule} from '../t
 import {CaptureOp} from './capture';
 import {formatCurrency} from './formatters';
 import {categoryPace} from './headsUp';
+import {keysOf} from './payees';
 import {addDays, Plan, upcomingBills} from './plan';
 
 export interface NativeStatus {
@@ -101,7 +102,10 @@ export function makeSnapshot({
       .sort((a, b) => (uses.get(b.id) ?? 0) - (uses.get(a.id) ?? 0) || a.order - b.order)
       .map(({id, name}) => ({id, name})),
     payees: Object.fromEntries(
-      payees.map(({key, name, categoryId, ask, max}) => [key, {name, categoryId, ask, max}]),
+      payees.flatMap((p) => {
+        const {name, categoryId, ask, max} = p;
+        return keysOf(p).map((key) => [key, {name, categoryId, ask, max}]);
+      }),
     ),
     plan: plan && {
       left: plan.left,

@@ -155,6 +155,11 @@ public class CaptureFlowTest {
         );
         assertEquals("cat_chai", CaptureStore.knownCategory(context, "asha demo|demo@okbank", 30));
         assertNull(CaptureStore.knownCategory(context, "ravi demo|demo@okbank", 30));
+        assertEquals("zomato", PaymentParser.shopName("zomato media private limited"));
+        assertEquals("swiggy instamart", PaymentParser.shopName("swiggy instamart grocery1"));
+        assertEquals("the 99", PaymentParser.shopName("the 99"));
+        assertTrue(PaymentParser.samePayee("swiggy ltd|a@x", "swiggy|b@y"));
+        assertFalse(PaymentParser.samePayee("swiggy ltd|", "swiggy instamart|"));
         JSONObject snapshot = CaptureStore.snapshot(context);
         snapshot.getJSONObject("payees").put("asha demo|x@y", new JSONObject().put("categoryId", "cat_food").put("max", 20));
         CaptureStore.saveSnapshot(context, snapshot);

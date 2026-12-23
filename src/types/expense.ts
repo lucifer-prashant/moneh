@@ -57,6 +57,10 @@ export interface Payee {
   ask: boolean;
   /** The largest amount filed so far. */
   max: number;
+  /** Other ways the bank writes this payee. */
+  also?: string[];
+  /** Not the same as others with this name, so never merge it with them. */
+  apart?: boolean;
 }
 
 /** A payment read from an email that still needs a category. */

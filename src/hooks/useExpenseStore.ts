@@ -26,11 +26,18 @@ import {
   fileUnsorted,
   isCaptured,
   markSettled,
-  rememberPayee,
   unfile,
 } from '../utils/capture';
+import {
+  findPayee,
+  joinPayees,
+  mergePayees,
+  rememberPayee,
+  separatePayee,
+} from '../utils/payees';
 import {toLocalDateKey, toLocalMonthKey} from '../utils/formatters';
 import {billDay} from '../utils/months';
+import {moveInstamart} from '../utils/corrections';
 import {persist} from '../utils/platform';
 
 const KEYS = {
@@ -43,6 +50,7 @@ const KEYS = {
   payees: 'slatetap_v1_payees',
   unsorted: 'slatetap_v1_unsorted',
   incomes: 'slatetap_v1_incomes',
+  instamartMoved: 'slatetap_v1_instamart_moved',
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -94,7 +102,9 @@ export function useExpenseStore() {
     readJson<RecurringRule[]>(KEYS.recurring, [])
   );
 
-  const [payees, setPayees] = useState<Payee[]>(() => readJson<Payee[]>(KEYS.payees, []));
+  const [payees, setPayees] = useState<Payee[]>(() =>
+    mergePayees(readJson<Payee[]>(KEYS.payees, []))
+  );
 
   const [unsorted, setUnsorted] = useState<UnsortedPayment[]>(() =>
     readJson<UnsortedPayment[]>(KEYS.unsorted, [])
@@ -258,6 +268,29 @@ export function useExpenseStore() {
     [setCaptureState]
   );
 
+  useEffect(() => {
+    if (localStorage.getItem(KEYS.instamartMoved)) return;
+    void persist(KEYS.instamartMoved, '1');
+    const {expenses, payees, categories} = latest.current;
+    if (!categories.some((c) => c.id === 'cat_groceries' && !c.archived)) return;
+    const {moved, payees: corrected} = moveInstamart(expenses, payees);
+    const ids = new Set(moved.map((e) => e.id));
+    setCaptureState({
+      ...latest.current,
+      payees: corrected,
+      expenses: expenses.map((e) => (ids.has(e.id) ? {...e, categoryId: 'cat_groceries'} : e)),
+    });
+    if (moved.length === 0) return;
+    setUndoState({
+      type: 'recategorized',
+      before: {expenses: moved, rules: [], payees},
+      label: `${moved.length} Instamart moved to Groceries`,
+    });
+  }, [setCaptureState]);
+
+  // Two entries for one shop can appear when either of them changes.
+  useEffect(() => setPayees(mergePayees), [payees]);
+
   // Sorting or correcting one payment can answer for others that are still waiting.
   useEffect(() => {
     const {unsorted: waiting, payees: payeesBefore} = latest.current;
@@ -315,13 +348,13 @@ export function useExpenseStore() {
     const {expenses, rules, payees} = latest.current;
     const changed = expenses.filter((e) => ids.includes(e.id));
     const ruleIds = new Set(changed.map((e) => e.recurringRuleId));
-    const keys = new Set(changed.map((e) => e.payeeKey));
+    const owners = new Set(changed.map((e) => findPayee(payees, e.payeeKey ?? '')?.key));
     const updatedAt = new Date().toISOString();
     setExpenses((prev) =>
       prev.map((e) => (ids.includes(e.id) ? {...e, categoryId, updatedAt} : e))
     );
     setRecurringRules((prev) => prev.map((r) => (ruleIds.has(r.id) ? {...r, categoryId} : r)));
-    setPayees((prev) => prev.map((p) => (keys.has(p.key) ? {...p, categoryId} : p)));
+    setPayees((prev) => prev.map((p) => (owners.has(p.key) ? {...p, categoryId} : p)));
     setUndoState({
       type: 'recategorized',
       before: {expenses: changed, rules: rules.filter((r) => ruleIds.has(r.id)), payees},
@@ -335,6 +368,18 @@ export function useExpenseStore() {
 
   const forgetPayee = useCallback((key: string) => {
     setPayees((prev) => prev.filter((p) => p.key !== key));
+  }, []);
+
+  const joinDuplicates = useCallback((group: Payee[], categoryId: string) => {
+    setPayees((prev) => joinPayees(prev, group, categoryId));
+  }, []);
+
+  const keepApart = useCallback((group: Payee[]) => {
+    setPayees((prev) => prev.map((p) => (group.includes(p) ? {...p, apart: true} : p)));
+  }, []);
+
+  const splitPayee = useCallback((payee: Payee, key: string) => {
+    setPayees((prev) => separatePayee(prev, payee, key));
   }, []);
 
   const addIncome = useCallback((kind: 'salary' | 'estimate', amount: number) => {
@@ -424,16 +469,21 @@ export function useExpenseStore() {
     [expenses, categories, settings.monthlyBudget, settings.currencySymbol]
   );
 
-  const updateExpense = useCallback((id: string, patch: Partial<Expense>) => {
+  /** With "learn", a new category also counts for the next payments to the same payee. */
+  const updateExpense = useCallback((id: string, patch: Partial<Expense>, learn = true) => {
     const before = latest.current.expenses.find((e) => e.id === id);
     // Correcting a captured payment teaches the app for next time.
     if (before?.payeeKey) {
       const after = {...before, ...patch};
-      if (after.categoryId !== before.categoryId || after.note !== before.note) {
+      const known = findPayee(latest.current.payees, before.payeeKey);
+      const newCategory = learn && after.categoryId !== before.categoryId;
+      // A note on one order must not rename a shop with many UPI IDs.
+      const newName = after.note !== before.note && !known?.also?.length;
+      if (newCategory || newName) {
         setPayees((prev) =>
           rememberPayee(prev, before.payeeKey ?? '', {
-            name: after.note,
-            categoryId: after.categoryId,
+            name: newName ? after.note : known?.name || after.note,
+            categoryId: newCategory ? after.categoryId : (known ?? before).categoryId,
             amount: after.amount,
           })
         );
@@ -691,6 +741,9 @@ export function useExpenseStore() {
     recategorize,
     savePayee,
     forgetPayee,
+    joinDuplicates,
+    keepApart,
+    splitPayee,
     addIncome,
     addExpense,
     updateExpense,

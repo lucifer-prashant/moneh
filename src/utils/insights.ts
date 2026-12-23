@@ -1,5 +1,6 @@
 import {AppSettings, Category, Expense, Income, Payee} from '../types/expense';
 import {toLocalDateKey} from './formatters';
+import {findPayee} from './payees';
 import {addDays, DateRange, daysBetween, periodRange} from './plan';
 
 /** How many months a period covers. */
@@ -16,7 +17,7 @@ export const NO_INSIGHT_FILTER: InsightFilter = {categoryId: '', paymentMethodId
 
 /** Who an expense went to: the name you gave the payee, or the note. */
 export function payeeName(expense: Expense, payees: Payee[]): string {
-  const known = expense.payeeKey ? payees.find((p) => p.key === expense.payeeKey) : undefined;
+  const known = expense.payeeKey ? findPayee(payees, expense.payeeKey) : undefined;
   return (known?.name || expense.note).trim();
 }
 

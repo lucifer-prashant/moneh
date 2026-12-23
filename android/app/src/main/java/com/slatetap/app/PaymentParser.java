@@ -59,6 +59,12 @@ final class PaymentParser {
     /** At least this much of a UPI ID must be showing before it can identify anyone. */
     private static final int MIN_VPA = 4;
 
+    private static final Pattern COMPANY = Pattern.compile(
+        "(?: (?:private|pvt|p))?(?: (?:limited|ltd|llp|limite|limit|limi|lim))$| (?:private|privat|pvt)$"
+    );
+    private static final Pattern COMPANY_WORD = Pattern.compile(" (?:media|marketplace|technologies|technology|internet|india)$");
+    private static final Pattern OUTLET = Pattern.compile("^(\\S+ .*\\S) [a-z]+\\d+$");
+
     private PaymentParser() {}
 
     /** True for wording this class does not know, in an email that mentions an amount. */
@@ -141,13 +147,20 @@ final class PaymentParser {
         return name.isEmpty() && vpa.isEmpty() ? "" : name + "|" + vpa;
     }
 
-    /** The same rule as samePayee in capture.ts. The bank does not write a payee the same way every time. */
+    /** "zomato media private limited" and "zomato ltd" are both "zomato". The same rules as payees.ts. */
+    static String shopName(String name) {
+        String shop = COMPANY.matcher(name).replaceFirst("");
+        if (!shop.equals(name)) shop = COMPANY_WORD.matcher(shop).replaceFirst("");
+        return OUTLET.matcher(shop).replaceFirst("$1");
+    }
+
+    /** The same rule as samePayee in payees.ts. The bank does not write a payee the same way every time. */
     static boolean samePayee(String a, String b) {
         if (a.isEmpty() || b.isEmpty()) return false;
         if (a.equals(b)) return true;
         String[] first = a.split("\\|", 2);
         String[] second = b.split("\\|", 2);
-        if (!first[0].isEmpty() && first[0].equals(second[0])) return true;
+        if (!first[0].isEmpty() && shopName(first[0]).equals(shopName(second[0]))) return true;
         String idA = first.length > 1 ? first[1] : "";
         String idB = second.length > 1 ? second[1] : "";
         return (

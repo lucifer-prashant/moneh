@@ -53,6 +53,9 @@ interface SettingsViewProps {
   onExportBackup: () => string;
   onImportBackup: (raw: string) => {ok: boolean; message: string};
   payees: Payee[];
+  duplicateCount: number;
+  onOpenDuplicates: () => void;
+  onSeparatePayee: (payee: Payee, key: string) => void;
   native: NativeStatus | null;
   onNativeChange: () => void;
   onSavePayee: (payee: Payee) => void;
@@ -156,6 +159,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
       {props.payees.length > 0 && (
         <FoldedSection title="People and shops" summary={String(props.payees.length)}>
+          {props.duplicateCount > 0 && (
+            <button
+              type="button"
+              onClick={props.onOpenDuplicates}
+              className="mb-2 flex min-h-[48px] w-full items-center justify-between rounded-xl bg-[#14181F] px-4 text-sm font-semibold text-amber-300"
+            >
+              {props.duplicateCount} filed two ways
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          )}
           <ul>
             {[...props.payees]
               .sort((a, b) => a.name.localeCompare(b.name))
@@ -540,6 +553,10 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
           }}
           onForget={() => {
             props.onForgetPayee(editingPayee.key);
+            setEditingPayee(null);
+          }}
+          onSeparate={(key) => {
+            props.onSeparatePayee(editingPayee, key);
             setEditingPayee(null);
           }}
           onClose={() => setEditingPayee(null)}

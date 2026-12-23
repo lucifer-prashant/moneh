@@ -3,6 +3,7 @@ import {App as NativeApp} from '@capacitor/app';
 import {CalendarCheck, ChartNoAxesColumn, History, Plus} from 'lucide-react';
 import {AddView} from './components/AddView';
 import {BillsView} from './components/BillsView';
+import {DuplicatesSheet} from './components/DuplicatesSheet';
 import {HistoryFilter, HistoryView, NO_FILTER} from './components/HistoryView';
 import {InsightsView} from './components/InsightsView';
 import {SecurityGate} from './components/SecurityGate';
@@ -12,13 +13,14 @@ import {SortSheet} from './components/SortSheet';
 import {primaryButton, Sheet} from './components/ui';
 import {EmailsSheet} from './components/CaptureSettings';
 import {useExpenseStore} from './hooks/useExpenseStore';
-import {AppTab, Expense} from './types/expense';
+import {AppTab, Expense, Payee} from './types/expense';
 import {backUpToday} from './utils/autoBackup';
 import {goBack} from './utils/backStack';
 import {toLocalDateKey} from './utils/formatters';
 import {findHeadsUps, newHeadsUp} from './utils/headsUp';
 import {payeeId, payeeName} from './utils/insights';
 import {makeSnapshot, NativeStatus, ReadEmail, SlateTap} from './utils/native';
+import {findDuplicates, findPayee, ownerOf} from './utils/payees';
 import {makePlan, shareUntilPayday} from './utils/plan';
 import {isNativeApp} from './utils/platform';
 import {ScreenContext} from './utils/screenState';
@@ -87,7 +89,9 @@ export default function App() {
   const locked = pinEnabled && !store.isUnlocked;
   const showGate = locked && !(tab === 'add' && allowQuickEntryBypass);
 
-  const [sheet, setSheet] = useState<'sort' | 'salary' | 'salary-in' | 'plan' | null>(null);
+  const [sheet, setSheet] = useState<
+    'sort' | 'salary' | 'salary-in' | 'plan' | 'duplicates' | null
+  >(null);
   const [emails, setEmails] = useState<ReadEmail[] | null>(null);
   const [native, setNative] = useState<NativeStatus | null>(null);
   const closeSheet = () => setSheet(null);
@@ -102,6 +106,7 @@ export default function App() {
     [categories, recurringRules, settings, incomes, todayKey],
   );
   const headsUps = useMemo(() => findAlerts(expenses), [findAlerts, expenses]);
+  const duplicates = useMemo(() => findDuplicates(payees), [payees]);
   const spentToday = useMemo(
     () =>
       expenses
@@ -188,27 +193,46 @@ export default function App() {
   }, [todayKey, expenses.length, exportFullBackup]);
 
   // After one category is corrected, offer the same for everything else from that payee.
-  const [same, setSame] = useState<{ids: string[]; categoryId: string; name: string} | null>(null);
-  const offerSame = (candidates: Expense[], categoryId: string, name: string) => {
+  const [same, setSame] = useState<{
+    ids: string[];
+    categoryId: string;
+    name: string;
+    /** What to call leaving them as they are. */
+    leave: string;
+  } | null>(null);
+  const offerSame = (
+    candidates: Expense[],
+    categoryId: string,
+    name: string,
+    leave = 'Leave past payments',
+  ) => {
     const ids = candidates.filter((e) => e.categoryId !== categoryId).map((e) => e.id);
-    if (ids.length > 0) setSame({ids, categoryId, name});
+    if (ids.length > 0) setSame({ids, categoryId, name, leave});
+    return ids.length > 0;
   };
+  const paidTo = (payee: Payee) =>
+    expenses.filter((e) => e.payeeKey && findPayee(payees, e.payeeKey)?.key === payee.key);
   const updateExpense = (id: string, patch: Partial<Expense>) => {
-    store.updateExpense(id, patch);
     const before = expenses.find((e) => e.id === id);
-    if (!before || !patch.categoryId || patch.categoryId === before.categoryId) return;
+    if (!before) return;
     const who = payeeId(before, payees);
-    if (!who && !before.payeeKey) return;
-    offerSame(
-      expenses.filter(
-        (e) =>
-          e.id !== id &&
-          ((before.payeeKey && e.payeeKey === before.payeeKey) ||
-            (who && payeeId(e, payees) === who)),
-      ),
-      patch.categoryId,
-      patch.note || payeeName(before, payees),
-    );
+    const {payeeKey} = before;
+    const asked =
+      !!patch.categoryId &&
+      patch.categoryId !== before.categoryId &&
+      (who !== '' || !!payeeKey) &&
+      offerSame(
+        expenses.filter(
+          (e) =>
+            e.id !== id &&
+            ((payeeKey && e.payeeKey === payeeKey) || (who && payeeId(e, payees) === who)),
+        ),
+        patch.categoryId,
+        patch.note || payeeName(before, payees),
+        'Only this one',
+      );
+    // The answer decides for a payee you know. One you do not could be someone else with that name.
+    store.updateExpense(id, patch, !asked || !ownerOf(payees, payeeKey ?? ''));
   };
 
   const openHistory = (patch: Partial<HistoryFilter>) =>
@@ -314,7 +338,12 @@ export default function App() {
                     await refreshNative();
                   },
                 }
-              : null;
+              : duplicates.length > 0
+                ? {
+                    text: `${duplicates[0][0].name} is filed two ways`,
+                    onClick: () => setSheet('duplicates'),
+                  }
+                : null;
 
   return (
     <div className="mx-auto flex h-[100dvh] max-w-md flex-col bg-black pt-safe text-slate-50">
@@ -332,13 +361,12 @@ export default function App() {
               onNativeChange={refreshNative}
               onSavePayee={(payee) => {
                 store.savePayee(payee);
-                offerSame(
-                  expenses.filter((e) => e.payeeKey === payee.key),
-                  payee.categoryId,
-                  payee.name,
-                );
+                offerSame(payee.ask ? [] : paidTo(payee), payee.categoryId, payee.name);
               }}
               onForgetPayee={store.forgetPayee}
+              onSeparatePayee={store.splitPayee}
+              duplicateCount={duplicates.length}
+              onOpenDuplicates={() => setSheet('duplicates')}
               onOpenSalary={() => setSheet('salary')}
               onUpdateSettings={store.updateSettings}
               onUpdateSecurity={(patch) => {
@@ -499,11 +527,29 @@ export default function App() {
       {sheet === 'plan' && plan && (
         <PlanSheet settings={settings} plan={plan} onClose={closeSheet} />
       )}
+      {sheet === 'duplicates' && duplicates[0] && (
+        <DuplicatesSheet
+          group={duplicates[0]}
+          payees={payees}
+          expenses={expenses}
+          categories={categories}
+          onJoin={(categoryId) => {
+            const [group] = duplicates;
+            store.joinDuplicates(group, categoryId);
+            if (categoryId) offerSame(group.flatMap(paidTo), categoryId, group[0].name);
+            if (duplicates.length === 1) closeSheet();
+          }}
+          onKeepApart={() => {
+            store.keepApart(duplicates[0]);
+            if (duplicates.length === 1) closeSheet();
+          }}
+          onClose={closeSheet}
+        />
+      )}
       {same && (
         <Sheet title={same.name} onClose={() => setSame(null)}>
           <p className="pb-5 text-base text-slate-200">
-            Change{' '}
-            {same.ids.length === 1 ? 'the other payment' : `the other ${same.ids.length} payments`}{' '}
+            Change {same.ids.length === 1 ? '1 past payment' : `${same.ids.length} past payments`}{' '}
             to {categories.find((c) => c.id === same.categoryId)?.name} too?
           </p>
           <button
@@ -521,7 +567,7 @@ export default function App() {
             onClick={() => setSame(null)}
             className="mt-2 min-h-[48px] w-full text-base font-medium text-slate-300"
           >
-            Only this one
+            {same.leave}
           </button>
         </Sheet>
       )}
