@@ -78,14 +78,14 @@ export const SecurityGate: React.FC<SecurityGateProps> = ({
   }, [handleDigit, handleBackspace]);
 
   return (
-    <div className="min-h-screen bg-black text-slate-50 flex flex-col items-center justify-center px-5 py-8">
+    <div className="min-h-[100dvh] pt-safe bg-black text-slate-50 flex flex-col items-center justify-center px-5 py-8">
       <div className="w-full max-w-sm flex flex-col items-center">
         <div className="w-12 h-12 rounded-2xl border border-white/10 bg-[#0C0E12] flex items-center justify-center mb-5">
           <Lock className="w-5 h-5 text-emerald-400" />
         </div>
-        <h1 className="text-xl font-semibold text-slate-50">SlateTap Locked</h1>
+        <h1 className="text-xl font-semibold text-slate-50">SlateTap is locked</h1>
         <p className="mt-1 text-sm text-slate-400 text-center">
-          Enter your {security.pinLength}-digit PIN to open insights and ledger.
+          Enter your {security.pinLength}-digit PIN to see your spending.
         </p>
 
         <div className="mt-7 flex items-center gap-3.5" aria-label="PIN entry progress">
@@ -114,7 +114,7 @@ export const SecurityGate: React.FC<SecurityGateProps> = ({
               key={n}
               type="button"
               onClick={() => handleDigit(n)}
-              className="h-14 rounded-2xl border border-white/8 bg-[#0C0E12] text-xl font-mono-tabular font-medium text-slate-100 hover:bg-[#14181F] active:scale-95 transition"
+              className="h-14 rounded-2xl border border-white/8 bg-[#0C0E12] text-xl num font-medium text-slate-100 hover:bg-[#14181F] active:scale-95 transition"
             >
               {n}
             </button>
@@ -136,7 +136,7 @@ export const SecurityGate: React.FC<SecurityGateProps> = ({
           <button
             type="button"
             onClick={() => handleDigit('0')}
-            className="h-14 rounded-2xl border border-white/8 bg-[#0C0E12] text-xl font-mono-tabular font-medium text-slate-100 hover:bg-[#14181F] active:scale-95 transition"
+            className="h-14 rounded-2xl border border-white/8 bg-[#0C0E12] text-xl num font-medium text-slate-100 hover:bg-[#14181F] active:scale-95 transition"
           >
             0
           </button>
@@ -157,7 +157,7 @@ export const SecurityGate: React.FC<SecurityGateProps> = ({
             className="mt-8 inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#0C0E12] px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white hover:border-white/20 transition min-h-[44px]"
           >
             <Zap className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Quick-Log Expense Without Unlocking</span>
+            <span>Add an expense without unlocking</span>
           </button>
         )}
       </div>

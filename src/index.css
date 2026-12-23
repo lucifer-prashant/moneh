@@ -14,9 +14,10 @@
 
   html,
   body {
+    color-scheme: dark;
     background-color: #000000;
     color: #f8fafc;
-    font-family: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "DM Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif;
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
   }
@@ -26,23 +27,44 @@
   h3,
   h4,
   .font-display {
-    font-family: "Outfit", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Outfit Variable", -apple-system, BlinkMacSystemFont, sans-serif;
     letter-spacing: 0.01em;
     text-wrap: balance;
   }
 
-  .font-mono-tabular {
-    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  .num {
+    font-family: "Outfit Variable", -apple-system, BlinkMacSystemFont, sans-serif;
     font-variant-numeric: tabular-nums;
   }
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-.pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sheet-in {
+    animation: sheet-in 160ms ease-out;
+  }
 }
 
 /* Custom sleek dark scrollbar */

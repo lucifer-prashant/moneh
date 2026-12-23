@@ -13,20 +13,6 @@ export function formatCurrency(amount: number, settings: AppSettings): string {
     : `${sign}${formatted} ${settings.currencySymbol}`;
 }
 
-export function formatCompactCurrency(amount: number, settings: AppSettings): string {
-  const abs = Math.abs(amount);
-  const sym = settings.currencySymbol;
-  const sign = amount < 0 ? '-' : '';
-  if (settings.numberFormat === 'en-IN') {
-    if (abs >= 100000) return `${sign}${sym}${(abs / 100000).toFixed(1)}L`;
-    if (abs >= 1000) return `${sign}${sym}${(abs / 1000).toFixed(1)}k`;
-  } else {
-    if (abs >= 1000000) return `${sign}${sym}${(abs / 1000000).toFixed(1)}M`;
-    if (abs >= 1000) return `${sign}${sym}${(abs / 1000).toFixed(1)}k`;
-  }
-  return formatCurrency(amount, settings);
-}
-
 export function toLocalDateKey(isoOrDate: string | Date): string {
   const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
   const year = d.getFullYear();
@@ -54,7 +40,7 @@ export function toDatetimeLocalInput(iso: string): string {
 
 export function formatTimeShort(iso: string): string {
   const d = new Date(iso);
-  return d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: true});
+  return d.toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit', hour12: true});
 }
 
 export function formatDateFriendly(dateKey: string): string {
@@ -68,7 +54,7 @@ export function formatDateFriendly(dateKey: string): string {
 
   const [y, m, d] = dateKey.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
-  return dt.toLocaleDateString([], {weekday: 'short', day: 'numeric', month: 'short'});
+  return dt.toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
 }
 
 export function exportExpensesToCsv(

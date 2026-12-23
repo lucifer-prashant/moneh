@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Signing key details
+android/keystore.properties
+*.keystore

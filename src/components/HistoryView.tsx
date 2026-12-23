@@ -1,0 +1,289 @@
+import React, {useMemo, useState} from 'react';
+import {Search, SlidersHorizontal, X} from 'lucide-react';
+import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
+import {formatCurrency, formatDateFriendly, formatTimeShort, toLocalDateKey} from '../utils/formatters';
+import {daysInMonth, monthLabel} from '../utils/months';
+import {ExpenseSheet} from './ExpenseSheet';
+import {CategoryIcon, CategoryPicker, Field, fieldClass, PaymentPicker, primaryButton, quietButton, Sheet} from './ui';
+
+export interface HistoryFilter {
+  text: string;
+  categoryId: string;
+  paymentMethodId: string;
+  /** YYYY-MM-DD, or empty for no limit. */
+  from: string;
+  to: string;
+}
+
+export const NO_FILTER: HistoryFilter = {
+  text: '',
+  categoryId: '',
+  paymentMethodId: '',
+  from: '',
+  to: '',
+};
+
+const PAGE = 150;
+
+interface HistoryViewProps {
+  expenses: Expense[];
+  categories: Category[];
+  paymentMethods: PaymentMethod[];
+  tags: string[];
+  settings: AppSettings;
+  filter: HistoryFilter;
+  onFilterChange: (filter: HistoryFilter) => void;
+  onUpdate: (id: string, patch: Partial<Expense>) => void;
+  onDelete: (id: string) => void;
+}
+
+export const HistoryView: React.FC<HistoryViewProps> = ({
+  expenses,
+  categories,
+  paymentMethods,
+  tags,
+  settings,
+  filter,
+  onFilterChange,
+  onUpdate,
+  onDelete,
+}) => {
+  const [editing, setEditing] = useState<Expense | null>(null);
+  const [showFilter, setShowFilter] = useState(false);
+  const [shown, setShown] = useState(PAGE);
+
+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const paymentById = useMemo(
+    () => new Map(paymentMethods.map((p) => [p.id, p])),
+    [paymentMethods]
+  );
+
+  const matches = useMemo(() => {
+    const text = filter.text.trim().toLowerCase();
+    return expenses
+      .filter((e) => {
+        const day = toLocalDateKey(e.timestamp);
+        if (filter.from && day < filter.from) return false;
+        if (filter.to && day > filter.to) return false;
+        if (filter.categoryId && e.categoryId !== filter.categoryId) return false;
+        if (filter.paymentMethodId && e.paymentMethodId !== filter.paymentMethodId) return false;
+        if (!text) return true;
+        return [
+          e.note,
+          categoryById.get(e.categoryId)?.name,
+          paymentById.get(e.paymentMethodId)?.name,
+          String(e.amount),
+          ...e.tags,
+        ].some((value) => value?.toLowerCase().includes(text));
+      })
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  }, [expenses, filter, categoryById, paymentById]);
+
+  const days = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const e of matches) {
+      const key = toLocalDateKey(e.timestamp);
+      totals.set(key, (totals.get(key) ?? 0) + e.amount);
+    }
+    const groups = new Map<string, Expense[]>();
+    for (const e of matches.slice(0, shown)) {
+      const key = toLocalDateKey(e.timestamp);
+      groups.set(key, [...(groups.get(key) ?? []), e]);
+    }
+    return [...groups].map(([key, items]) => ({key, items, total: totals.get(key) ?? 0}));
+  }, [matches, shown]);
+
+  const wholeMonth =
+    filter.from.endsWith('-01') &&
+    filter.to === `${filter.from.slice(0, 8)}${daysInMonth(filter.from.slice(0, 7))}`;
+  const active = [
+    filter.categoryId && categoryById.get(filter.categoryId)?.name,
+    filter.paymentMethodId && paymentById.get(filter.paymentMethodId)?.name,
+    (filter.from || filter.to) &&
+      (wholeMonth
+        ? monthLabel(filter.from.slice(0, 7))
+        : filter.from === filter.to
+          ? formatDateFriendly(filter.from)
+          : `${filter.from ? formatDateFriendly(filter.from) : 'Start'} to ${
+            filter.to ? formatDateFriendly(filter.to) : 'now'
+          }`),
+  ].filter(Boolean);
+  const narrowed = active.length > 0 || filter.text !== '';
+
+  return (
+    <div className="px-4 pb-6">
+      <div className="sticky top-0 z-10 -mx-4 bg-black px-4 pt-2 pb-3">
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              type="search"
+              aria-label="Search expenses"
+              value={filter.text}
+              onChange={(e) => onFilterChange({...filter, text: e.target.value})}
+              placeholder="Search"
+              className={`${fieldClass} pl-11`}
+            />
+          </div>
+          <button
+            type="button"
+            aria-label="Filter"
+            onClick={() => setShowFilter(true)}
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#14181F] text-slate-200"
+          >
+            <SlidersHorizontal className="h-5 w-5" />
+          </button>
+        </div>
+        {narrowed && (
+          <div className="mt-2 flex items-center justify-between gap-3 text-sm">
+            <span className="min-w-0 truncate text-slate-300">
+              <span className="num font-semibold text-white">
+                {formatCurrency(
+                  matches.reduce((sum, e) => sum + e.amount, 0),
+                  settings
+                )}
+              </span>
+              {active.length > 0 && ` · ${active.join(', ')}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => onFilterChange(NO_FILTER)}
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-1 text-emerald-400"
+            >
+              <X className="h-4 w-4" />
+              Clear
+            </button>
+          </div>
+        )}
+      </div>
+
+      {days.length === 0 && (
+        <p className="py-16 text-center text-base text-slate-400">
+          {narrowed ? 'Nothing matches.' : 'No expenses yet. Add your first one from the Add tab.'}
+        </p>
+      )}
+
+      {days.map((day) => (
+        <section key={day.key} className="mb-5">
+          <div className="flex items-baseline justify-between pb-1 text-sm text-slate-400">
+            <h2 className="font-medium">{formatDateFriendly(day.key)}</h2>
+            <span className="num">{formatCurrency(day.total, settings)}</span>
+          </div>
+          <ul>
+            {day.items.map((e) => {
+              const category = categoryById.get(e.categoryId);
+              const name = category?.name ?? 'Uncategorized';
+              return (
+                <li key={e.id}>
+                  <button
+                    type="button"
+                    onClick={() => setEditing(e)}
+                    className="flex min-h-[60px] w-full items-center gap-3 rounded-xl text-left active:bg-[#0C0E12]"
+                  >
+                    <CategoryIcon category={category} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-base text-slate-100">
+                        {e.note || name}
+                      </span>
+                      <span className="block truncate text-[13px] text-slate-500">
+                        {[
+                          e.note && name,
+                          paymentById.get(e.paymentMethodId)?.name,
+                          formatTimeShort(e.timestamp),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </span>
+                    <span className="num text-lg text-white">
+                      {formatCurrency(e.amount, settings)}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+
+      {matches.length > shown && (
+        <button
+          type="button"
+          onClick={() => setShown((n) => n + PAGE)}
+          className={`${quietButton} w-full`}
+        >
+          Show older
+        </button>
+      )}
+
+      {editing && (
+        <ExpenseSheet
+          expense={editing}
+          categories={categories}
+          paymentMethods={paymentMethods}
+          tags={tags}
+          onSave={(patch) => {
+            onUpdate(editing.id, patch);
+            setEditing(null);
+          }}
+          onDelete={() => {
+            onDelete(editing.id);
+            setEditing(null);
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
+
+      {showFilter && (
+        <Sheet title="Filter" onClose={() => setShowFilter(false)}>
+          <div className="space-y-5">
+            <div>
+              <span className="mb-1.5 block text-sm text-slate-400">Category</span>
+              <CategoryPicker
+                categories={categories}
+                value={filter.categoryId}
+                onChange={(id) =>
+                  onFilterChange({...filter, categoryId: id === filter.categoryId ? '' : id})
+                }
+              />
+            </div>
+            <div>
+              <span className="mb-1.5 block text-sm text-slate-400">Paid with</span>
+              <PaymentPicker
+                paymentMethods={paymentMethods}
+                value={filter.paymentMethodId}
+                onChange={(id) =>
+                  onFilterChange({
+                    ...filter,
+                    paymentMethodId: id === filter.paymentMethodId ? '' : id,
+                  })
+                }
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="From">
+                <input
+                  type="date"
+                  value={filter.from}
+                  onChange={(e) => onFilterChange({...filter, from: e.target.value})}
+                  className={fieldClass}
+                />
+              </Field>
+              <Field label="To">
+                <input
+                  type="date"
+                  value={filter.to}
+                  onChange={(e) => onFilterChange({...filter, to: e.target.value})}
+                  className={fieldClass}
+                />
+              </Field>
+            </div>
+            <button type="button" onClick={() => setShowFilter(false)} className={primaryButton}>
+              Show {matches.length} {matches.length === 1 ? 'expense' : 'expenses'}
+            </button>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  );
+};

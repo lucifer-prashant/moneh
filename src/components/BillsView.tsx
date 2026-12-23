@@ -1,0 +1,278 @@
+import React, {useState} from 'react';
+import {Plus} from 'lucide-react';
+import {AppSettings, Category, PaymentMethod, RecurringRule} from '../types/expense';
+import {formatCurrency} from '../utils/formatters';
+import {billDay, monthLabel, shiftMonth} from '../utils/months';
+import {CategoryIcon, CategoryPicker, Field, fieldClass, PaymentPicker, primaryButton, quietButton, Sheet, Toggle} from './ui';
+
+interface BillsViewProps {
+  rules: RecurringRule[];
+  dueRules: RecurringRule[];
+  categories: Category[];
+  paymentMethods: PaymentMethod[];
+  settings: AppSettings;
+  todayKey: string;
+  onSaveRule: (rule: RecurringRule) => void;
+  onDeleteRule: (id: string) => void;
+  onMarkPaid: (rule: RecurringRule) => void;
+  onSkip: (id: string) => void;
+}
+
+export const BillsView: React.FC<BillsViewProps> = ({
+  rules,
+  dueRules,
+  categories,
+  paymentMethods,
+  settings,
+  todayKey,
+  onSaveRule,
+  onDeleteRule,
+  onMarkPaid,
+  onSkip,
+}) => {
+  const [editing, setEditing] = useState<RecurringRule | 'new' | null>(null);
+  const monthKey = todayKey.slice(0, 7);
+  const money = (n: number) => formatCurrency(n, settings);
+  const others = rules
+    .filter((r) => !dueRules.includes(r))
+    .sort((a, b) => Number(b.active) - Number(a.active) || a.dayOfMonth - b.dayOfMonth);
+
+  const nextDate = (rule: RecurringRule) => {
+    if (!rule.active) return 'Paused';
+    const key = rule.lastProcessedMonth === monthKey ? shiftMonth(monthKey, 1) : monthKey;
+    const next = `${rule.autoLog ? 'Added on' : 'Next on'} ${billDay(rule.dayOfMonth, key)} ${monthLabel(key)}`;
+    return next;
+  };
+
+  const row = (rule: RecurringRule, detail: string) => (
+    <button
+      type="button"
+      onClick={() => setEditing(rule)}
+      className="flex min-h-[64px] w-full items-center gap-3 text-left"
+    >
+      <CategoryIcon category={categories.find((c) => c.id === rule.categoryId)} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-base text-slate-100">{rule.title}</span>
+        <span className="block text-[13px] text-slate-500">{detail}</span>
+      </span>
+      <span className={`num text-lg ${rule.active ? 'text-white' : 'text-slate-500'}`}>
+        {money(rule.amount)}
+      </span>
+    </button>
+  );
+
+  return (
+    <div className="px-4 pt-2 pb-8">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold">Bills</h1>
+          {rules.length > 0 && (
+            <p className="text-sm text-slate-400">
+              {money(rules.filter((r) => r.active).reduce((sum, r) => sum + r.amount, 0))} a month
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setEditing('new')}
+          className={`${quietButton} inline-flex items-center gap-1.5`}
+        >
+          <Plus className="h-4 w-4 text-emerald-400" />
+          Add bill
+        </button>
+      </div>
+
+      {rules.length === 0 && (
+        <p className="mx-auto max-w-[260px] py-16 text-center text-base text-slate-400">
+          Add rent, recharges and subscriptions once, and see them here when they are due.
+        </p>
+      )}
+
+      {dueRules.length > 0 && (
+        <section className="mt-6">
+          <h2 className="text-sm font-medium text-amber-300">Due now</h2>
+          <ul>
+            {dueRules.map((rule) => (
+              <li key={rule.id} className="pb-3">
+                {row(rule, `Due ${billDay(rule.dayOfMonth, monthKey)} ${monthLabel(monthKey)}`)}
+                <div className="flex gap-2 pl-[52px]">
+                  <button
+                    type="button"
+                    onClick={() => onMarkPaid(rule)}
+                    className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 text-sm font-semibold text-black"
+                  >
+                    Paid
+                  </button>
+                  <button type="button" onClick={() => onSkip(rule.id)} className={quietButton}>
+                    Skip this month
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {others.length > 0 && (
+        <section className="mt-6">
+          <h2 className="text-sm font-medium text-slate-400">Not due yet</h2>
+          <ul>
+            {others.map((rule) => (
+              <li key={rule.id}>{row(rule, nextDate(rule))}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {editing && (
+        <BillSheet
+          rule={editing === 'new' ? null : editing}
+          categories={categories}
+          paymentMethods={paymentMethods}
+          settings={settings}
+          todayKey={todayKey}
+          onSave={(rule) => {
+            onSaveRule(rule);
+            setEditing(null);
+          }}
+          onDelete={(id) => {
+            onDeleteRule(id);
+            setEditing(null);
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </div>
+  );
+};
+
+const BillSheet: React.FC<{
+  rule: RecurringRule | null;
+  categories: Category[];
+  paymentMethods: PaymentMethod[];
+  settings: AppSettings;
+  todayKey: string;
+  onSave: (rule: RecurringRule) => void;
+  onDelete: (id: string) => void;
+  onClose: () => void;
+}> = ({rule, categories, paymentMethods, settings, todayKey, onSave, onDelete, onClose}) => {
+  const [title, setTitle] = useState(rule?.title ?? '');
+  const [amount, setAmount] = useState(rule ? String(rule.amount) : '');
+  const [day, setDay] = useState(String(rule?.dayOfMonth ?? Number(todayKey.slice(8))));
+  const [categoryId, setCategoryId] = useState(
+    rule?.categoryId ??
+      (categories.find((c) => c.id === 'cat_utilities' && !c.archived) ?? categories[0])?.id ??
+      ''
+  );
+  const [paymentMethodId, setPaymentMethodId] = useState(
+    rule?.paymentMethodId ?? settings.defaultPaymentMethodId
+  );
+  const [autoLog, setAutoLog] = useState(rule?.autoLog ?? false);
+  const [active, setActive] = useState(rule?.active ?? true);
+
+  const parsedAmount = parseFloat(amount);
+  const parsedDay = Number(day);
+  const valid =
+    title.trim() !== '' &&
+    parsedAmount > 0 &&
+    Number.isInteger(parsedDay) &&
+    parsedDay >= 1 &&
+    parsedDay <= 31;
+
+  return (
+    <Sheet title={rule ? 'Edit bill' : 'New bill'} onClose={onClose}>
+      <form
+        className="space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!valid) return;
+          const monthKey = todayKey.slice(0, 7);
+          // A new bill whose day has passed was most likely paid already, so start next month.
+          const alreadyPassed = billDay(parsedDay, monthKey) < Number(todayKey.slice(8));
+          onSave({
+            id: rule?.id ?? `rec_${Date.now()}`,
+            title: title.trim(),
+            amount: parsedAmount,
+            dayOfMonth: parsedDay,
+            categoryId,
+            paymentMethodId,
+            autoLog,
+            active,
+            lastProcessedMonth: rule
+              ? rule.lastProcessedMonth
+              : alreadyPassed
+                ? monthKey
+                : undefined,
+          });
+        }}
+      >
+        <Field label="Name">
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Rent"
+            className={fieldClass}
+          />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Amount">
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              className={fieldClass}
+            />
+          </Field>
+          <Field label="Day of month">
+            <input
+              type="number"
+              inputMode="numeric"
+              min="1"
+              max="31"
+              value={day}
+              onChange={(e) => setDay(e.target.value)}
+              className={fieldClass}
+            />
+          </Field>
+        </div>
+        <div>
+          <span className="mb-1.5 block text-sm text-slate-400">Category</span>
+          <CategoryPicker categories={categories} value={categoryId} onChange={setCategoryId} />
+        </div>
+        <div>
+          <span className="mb-1.5 block text-sm text-slate-400">Paid with</span>
+          <PaymentPicker
+            paymentMethods={paymentMethods}
+            value={paymentMethodId}
+            onChange={setPaymentMethodId}
+          />
+        </div>
+        <Toggle
+          label="Add it for me"
+          hint="Logs the expense on its day the next time you open the app"
+          checked={autoLog}
+          onChange={setAutoLog}
+        />
+        {rule && <Toggle label="Active" checked={active} onChange={setActive} />}
+        <div className="space-y-2">
+          <button type="submit" disabled={!valid} className={primaryButton}>
+            Save bill
+          </button>
+          {rule && (
+            <button
+              type="button"
+              onClick={() => onDelete(rule.id)}
+              className="min-h-[48px] w-full text-base font-medium text-rose-400"
+            >
+              Delete bill
+            </button>
+          )}
+        </div>
+      </form>
+    </Sheet>
+  );
+};

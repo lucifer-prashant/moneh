@@ -1,337 +1,222 @@
-import React, {useEffect, useMemo, useState} from 'react';
-import {
-  BarChart3,
-  ListOrdered,
-  Lock,
-  Plus,
-  Repeat,
-  SlidersHorizontal,
-  Undo2,
-  X,
-  Zap,
-} from 'lucide-react';
-import {InsightsView} from './components/InsightsView';
-import {LedgerView} from './components/LedgerView';
-import {OfflineIndicator} from './components/OfflineIndicator';
-import {PWAInstallButton} from './components/PWAInstallButton';
-import {QuickEntryView} from './components/QuickEntryView';
-import {RecurringView} from './components/RecurringView';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {App as NativeApp} from '@capacitor/app';
+import {CalendarCheck, ChartNoAxesColumn, History, Plus} from 'lucide-react';
+import {AddView} from './components/AddView';
+import {BillsView} from './components/BillsView';
+import {HistoryFilter, HistoryView, NO_FILTER} from './components/HistoryView';
+import {MonthView} from './components/MonthView';
 import {SecurityGate} from './components/SecurityGate';
 import {SettingsView} from './components/SettingsView';
-import {DEFAULT_FILTER_STATE} from './data/defaults';
 import {useExpenseStore} from './hooks/useExpenseStore';
-import {AppTab, FilterState} from './types/expense';
+import {AppTab} from './types/expense';
 import {computeBudgets} from './utils/analytics';
+import {goBack, useBackHandler} from './utils/backStack';
+import {isNativeApp} from './utils/platform';
 
-function resolveInitialTab(launchIntoQuickEntry: boolean): AppTab {
-  if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    const mode = params.get('mode');
-    const tab = params.get('tab');
-    const hash = window.location.hash;
-    if (mode === 'quick' || hash === '#/quick') return 'quick';
-    if (tab === 'insights' || tab === 'ledger' || tab === 'recurring' || tab === 'settings') {
-      return tab;
-    }
-  }
-  return launchIntoQuickEntry ? 'quick' : 'insights';
-}
+// Coming back after this long counts as opening the app again.
+const REOPEN_AFTER_MS = 60000;
+
+const TABS: Array<{id: AppTab; label: string; Icon: typeof Plus}> = [
+  {id: 'add', label: 'Add', Icon: Plus},
+  {id: 'history', label: 'History', Icon: History},
+  {id: 'month', label: 'Month', Icon: ChartNoAxesColumn},
+  {id: 'bills', label: 'Bills', Icon: CalendarCheck},
+];
 
 export default function App() {
   const store = useExpenseStore();
-  const [activeTab, setActiveTab] = useState<AppTab>(() =>
-    resolveInitialTab(store.settings.launchIntoQuickEntry)
-  );
-  const [filter, setFilter] = useState<FilterState>(DEFAULT_FILTER_STATE);
+  const {settings, todayKey, setIsUnlocked, dismissUndo} = store;
+  const [tab, setTab] = useState<AppTab>('add');
+  const [showSettings, setShowSettings] = useState(false);
+  const [filter, setFilter] = useState<HistoryFilter>(NO_FILTER);
+  const scroller = useRef<HTMLElement>(null);
 
-  // Auto-clear undo banner after 5s
-  useEffect(() => {
-    if (!store.undoState) return;
-    const t = window.setTimeout(() => store.dismissUndo(), 5000);
-    return () => window.clearTimeout(t);
-  }, [store.undoState, store.dismissUndo]);
+  const {pinEnabled, allowQuickEntryBypass} = settings.security;
+  const locked = pinEnabled && !store.isUnlocked;
+  const showGate = locked && !(tab === 'add' && !showSettings && allowQuickEntryBypass);
 
   const budgets = useMemo(
-    () =>
-      computeBudgets(
-        store.expenses,
-        store.categories,
-        store.settings.monthlyBudget
-      ),
-    [store.expenses, store.categories, store.settings.monthlyBudget]
+    () => computeBudgets(store.expenses, store.categories, settings.monthlyBudget),
+    [store.expenses, store.categories, settings.monthlyBudget, todayKey]
   );
 
-  const handleOpenLedgerForDay = (dateKey: string) => {
-    setFilter({
-      ...DEFAULT_FILTER_STATE,
-      datePreset: 'custom',
-      customStart: dateKey,
-      customEnd: dateKey,
-    });
-    setActiveTab('ledger');
+  const openTab = useCallback((next: AppTab) => {
+    setTab(next);
+    setShowSettings(false);
+    scroller.current?.scrollTo(0, 0);
+  }, []);
+
+  const openHistory = (patch: Partial<HistoryFilter>) => {
+    setFilter({...NO_FILTER, ...patch});
+    openTab('history');
   };
 
-  // Security Gate Check
-  const requiresUnlock =
-    store.settings.security.pinEnabled &&
-    !store.isUnlocked &&
-    !(activeTab === 'quick' && store.settings.security.allowQuickEntryBypass);
+  useEffect(() => {
+    if (!store.undoState) return;
+    const timer = window.setTimeout(dismissUndo, 6000);
+    return () => window.clearTimeout(timer);
+  }, [store.undoState, dismissUndo]);
 
-  if (requiresUnlock) {
+  // Android keeps the app in memory, so reopen it on Add, locked again if there is a PIN.
+  const hiddenAt = useRef(0);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAt.current = Date.now();
+      } else if (hiddenAt.current && Date.now() - hiddenAt.current >= REOPEN_AFTER_MS) {
+        if (pinEnabled) setIsUnlocked(false);
+        openTab('add');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [pinEnabled, setIsUnlocked, openTab]);
+
+  useBackHandler(() => openTab('add'), tab !== 'add');
+  useEffect(() => {
+    if (!isNativeApp) return;
+    const listener = NativeApp.addListener('backButton', () => {
+      if (!goBack()) void NativeApp.minimizeApp();
+    });
+    return () => {
+      void listener.then((handle) => handle.remove());
+    };
+  }, []);
+
+  if (showGate) {
     return (
-      <>
-        <SecurityGate
-          security={store.settings.security}
-          onUnlock={() => store.setIsUnlocked(true)}
-          onBypassToQuickEntry={
-            store.settings.security.allowQuickEntryBypass
-              ? () => setActiveTab('quick')
-              : undefined
-          }
-        />
-        <OfflineIndicator />
-      </>
+      <SecurityGate
+        security={settings.security}
+        onUnlock={() => setIsUnlocked(true)}
+        onBypassToQuickEntry={allowQuickEntryBypass ? () => openTab('add') : undefined}
+      />
     );
   }
 
-  const navItems: Array<{id: AppTab; label: string; icon: React.ReactNode}> = [
-    {id: 'quick', label: 'Quick', icon: <Zap className="w-5 h-5" />},
-    {id: 'insights', label: 'Insights', icon: <BarChart3 className="w-5 h-5" />},
-    {id: 'ledger', label: 'Ledger', icon: <ListOrdered className="w-5 h-5" />},
-    {id: 'recurring', label: 'Recurring', icon: <Repeat className="w-5 h-5" />},
-    {id: 'settings', label: 'Customize', icon: <SlidersHorizontal className="w-5 h-5" />},
-  ];
-
-  const isQuickTab = activeTab === 'quick';
+  const undoFromSheet = store.undoState && tab !== 'add' && !showSettings;
 
   return (
-    <div className="min-h-[100dvh] bg-black text-slate-50 lg:flex">
-      {/* Desktop Left Rail */}
-      <aside className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col lg:justify-between border-r border-white/8 bg-[#050608] p-4 sticky top-0 h-screen">
-        <div className="space-y-6">
-          <div className="flex items-center justify-between px-2 pt-1">
-            <span className="font-display text-lg font-bold tracking-tight text-white">
-              SlateTap
-            </span>
-          </div>
-
-          <nav className="space-y-1" aria-label="Primary navigation">
-            {navItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition ${
-                    active
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] border border-transparent'
-                  }`}
-                >
-                  <span className={active ? 'text-emerald-400' : 'text-slate-500'}>
-                    {item.icon}
-                  </span>
-                  <span>{item.label}</span>
-                  {item.id === 'recurring' && store.dueRecurringRules.length > 0 && (
-                    <span className="ml-auto font-mono-tabular text-[11px] bg-emerald-500 text-black font-semibold rounded-md px-1.5 py-0.5">
-                      {store.dueRecurringRules.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        <div className="space-y-2.5 pt-4 border-t border-white/8">
-          <PWAInstallButton />
-          {store.settings.security.pinEnabled && (
-            <button
-              type="button"
-              onClick={() => {
-                store.setIsUnlocked(false);
-                if (!store.settings.security.allowQuickEntryBypass) {
-                  setActiveTab('insights');
-                }
-              }}
-              className="w-full min-h-[40px] flex items-center gap-2 rounded-xl border border-white/10 bg-[#0C0E12] px-3 text-xs font-medium text-slate-300 hover:text-white transition"
-            >
-              <Lock className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Lock SlateTap</span>
-            </button>
-          )}
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Mobile Top Header (hidden on QuickEntryView so power-button popup stays ultra-minimal) */}
-        {!isQuickTab && (
-          <header className="lg:hidden sticky top-0 z-30 h-14 px-4 flex items-center justify-between gap-4 bg-black/85 backdrop-blur-md border-b border-white/8 pt-safe">
-            <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-              SlateTap
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <PWAInstallButton compact />
-              {store.settings.security.pinEnabled && (
-                <button
-                  type="button"
-                  onClick={() => store.setIsUnlocked(false)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-white/10 bg-[#0C0E12] text-slate-300"
-                  aria-label="Lock app"
-                >
-                  <Lock className="w-4 h-4" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setActiveTab('quick')}
-                className="min-h-[40px] inline-flex items-center gap-1 rounded-xl bg-emerald-500 px-3 text-xs font-semibold text-black hover:bg-emerald-400 transition whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </button>
-            </div>
-          </header>
+    <div className="mx-auto flex h-[100dvh] max-w-md flex-col bg-black pt-safe text-slate-50">
+      <main ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+        {showSettings ? (
+          <SettingsView
+            expenses={store.expenses}
+            categories={store.categories}
+            paymentMethods={store.paymentMethods}
+            tags={store.tags}
+            settings={settings}
+            onUpdateSettings={store.updateSettings}
+            onUpdateSecurity={(patch) => {
+              // Whoever just set the PIN is already in.
+              if (patch.pinEnabled) setIsUnlocked(true);
+              store.updateSecurity(patch);
+            }}
+            onSaveCategory={store.saveCategory}
+            onMoveCategory={store.moveCategoryOrder}
+            onSavePaymentMethod={store.savePaymentMethod}
+            onAddTag={store.addTag}
+            onRemoveTag={store.removeTag}
+            onExportBackup={store.exportFullBackup}
+            onImportBackup={store.importFullBackup}
+            onLoadSampleData={store.loadSampleData}
+            onClearAllExpenses={store.clearAllExpenses}
+            onClose={() => setShowSettings(false)}
+          />
+        ) : tab === 'add' ? (
+          <AddView
+            expenses={store.expenses}
+            categories={store.activeCategories}
+            paymentMethods={store.activePaymentMethods}
+            tags={store.tags}
+            settings={settings}
+            budgets={budgets}
+            todayKey={todayKey}
+            historyLocked={locked}
+            onSave={store.addExpense}
+            onUndo={store.performUndo}
+            onOpenToday={() => openHistory({from: todayKey, to: todayKey})}
+            onOpenSettings={() => setShowSettings(true)}
+          />
+        ) : tab === 'history' ? (
+          <HistoryView
+            expenses={store.expenses}
+            categories={store.categories}
+            paymentMethods={store.paymentMethods}
+            tags={store.tags}
+            settings={settings}
+            filter={filter}
+            onFilterChange={setFilter}
+            onUpdate={store.updateExpense}
+            onDelete={store.deleteExpense}
+          />
+        ) : tab === 'month' ? (
+          <MonthView
+            expenses={store.expenses}
+            categories={store.categories}
+            paymentMethods={store.paymentMethods}
+            settings={settings}
+            todayKey={todayKey}
+            onOpenHistory={openHistory}
+            onSetBudget={() => setShowSettings(true)}
+          />
+        ) : (
+          <BillsView
+            rules={store.recurringRules}
+            dueRules={store.dueRecurringRules}
+            categories={store.categories}
+            paymentMethods={store.paymentMethods}
+            settings={settings}
+            todayKey={todayKey}
+            onSaveRule={store.saveRecurringRule}
+            onDeleteRule={store.deleteRecurringRule}
+            onMarkPaid={store.markRecurringPaid}
+            onSkip={store.skipRecurringThisMonth}
+          />
         )}
+      </main>
 
-        <main className="flex-1 min-w-0">
-          {activeTab === 'quick' && (
-            <QuickEntryView
-              categories={store.activeCategories}
-              paymentMethods={store.activePaymentMethods}
-              tags={store.tags}
-              settings={store.settings}
-              budgets={budgets}
-              onSave={store.addExpense}
-              onGoToInsights={() => setActiveTab('insights')}
-              onLockNow={() => store.setIsUnlocked(false)}
-            />
-          )}
-
-          {activeTab === 'insights' && (
-            <InsightsView
-              expenses={store.expenses}
-              categories={store.activeCategories}
-              paymentMethods={store.activePaymentMethods}
-              tags={store.tags}
-              recurringRules={store.recurringRules}
-              dueRecurringRules={store.dueRecurringRules}
-              settings={store.settings}
-              filter={filter}
-              onFilterChange={setFilter}
-              onMarkRecurringPaid={store.markRecurringPaid}
-              onSkipRecurring={store.skipRecurringThisMonth}
-              onOpenQuickEntry={() => setActiveTab('quick')}
-              onOpenBudgetSettings={() => setActiveTab('settings')}
-              onOpenLedgerForDay={handleOpenLedgerForDay}
-              onLoadSampleData={store.loadSampleData}
-            />
-          )}
-
-          {activeTab === 'ledger' && (
-            <LedgerView
-              expenses={store.expenses}
-              categories={store.categories}
-              paymentMethods={store.paymentMethods}
-              tags={store.tags}
-              settings={store.settings}
-              filter={filter}
-              onFilterChange={setFilter}
-              onUpdateExpense={store.updateExpense}
-              onDeleteExpense={store.deleteExpense}
-              onOpenQuickEntry={() => setActiveTab('quick')}
-            />
-          )}
-
-          {activeTab === 'recurring' && (
-            <RecurringView
-              rules={store.recurringRules}
-              categories={store.activeCategories}
-              paymentMethods={store.activePaymentMethods}
-              settings={store.settings}
-              onSaveRule={store.saveRecurringRule}
-              onDeleteRule={store.deleteRecurringRule}
-              onMarkPaid={store.markRecurringPaid}
-            />
-          )}
-
-          {activeTab === 'settings' && (
-            <SettingsView
-              expenses={store.expenses}
-              categories={store.categories}
-              paymentMethods={store.paymentMethods}
-              tags={store.tags}
-              settings={store.settings}
-              onUpdateSettings={store.updateSettings}
-              onUpdateSecurity={store.updateSecurity}
-              onSaveCategory={store.saveCategory}
-              onMoveCategory={store.moveCategoryOrder}
-              onSavePaymentMethod={store.savePaymentMethod}
-              onAddTag={store.addTag}
-              onRemoveTag={store.removeTag}
-              onExportBackup={store.exportFullBackup}
-              onImportBackup={store.importFullBackup}
-              onLoadSampleData={store.loadSampleData}
-              onClearAllExpenses={store.clearAllExpenses}
-              onOpenQuickEntry={() => setActiveTab('quick')}
-              onLockNow={() => store.setIsUnlocked(false)}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Mobile Fixed Bottom Thumb Navigation Bar (<= 15% viewport height) */}
-      <nav
-        aria-label="Mobile bottom navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-black/95 backdrop-blur-md border-t border-white/10 grid grid-cols-5 items-center"
-      >
-        {navItems.map((item) => {
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`relative h-full flex flex-col items-center justify-center gap-0.5 transition ${
-                active ? 'text-emerald-400' : 'text-slate-500 hover:text-slate-300'
-              }`}
-            >
-              {item.icon}
-              <span className="text-[10px] font-medium tracking-tight">{item.label}</span>
-              {item.id === 'recurring' && store.dueRecurringRules.length > 0 && (
-                <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-emerald-400" />
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Undo Snackbar */}
-      {store.undoState && (
-        <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 flex items-center gap-3 rounded-2xl border border-white/15 bg-[#14181F] px-4 py-2.5 text-xs text-slate-100 shadow-xl">
-          <span>{store.undoState.label}</span>
+      {undoFromSheet && (
+        <div
+          role="status"
+          className="mx-4 mb-2 flex items-center justify-between rounded-xl bg-[#1A2029] pl-4 text-sm"
+        >
+          <span>{store.undoState?.label}</span>
           <button
             type="button"
             onClick={store.performUndo}
-            className="inline-flex items-center gap-1 font-semibold text-emerald-400 hover:text-emerald-300"
+            className="min-h-[48px] px-4 font-semibold text-emerald-400"
           >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span>Undo</span>
-          </button>
-          <button
-            type="button"
-            onClick={store.dismissUndo}
-            className="text-slate-400 hover:text-white"
-            aria-label="Dismiss notification"
-          >
-            <X className="w-3.5 h-3.5" />
+            Undo
           </button>
         </div>
       )}
 
-      <OfflineIndicator />
+      {!showSettings && (
+        <nav aria-label="Main" className="border-t border-white/10 pb-safe">
+          <div className="grid h-14 grid-cols-4">
+            {TABS.map(({id, label, Icon}) => (
+              <button
+                key={id}
+                type="button"
+                aria-current={tab === id ? 'page' : undefined}
+                onClick={() => {
+                  if (id === 'history') setFilter(NO_FILTER);
+                  openTab(id);
+                }}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-xs font-medium ${
+                  tab === id ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+                {label}
+                {id === 'bills' && !locked && store.dueRecurringRules.length > 0 && (
+                  <span className="absolute left-1/2 top-2 ml-2.5 h-2 w-2 rounded-full bg-amber-400" />
+                )}
+              </button>
+            ))}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }

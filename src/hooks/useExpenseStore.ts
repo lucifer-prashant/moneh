@@ -3,13 +3,14 @@ import {
   createSampleExpenses,
   DEFAULT_CATEGORIES,
   DEFAULT_PAYMENT_METHODS,
-  DEFAULT_RECURRING_RULES,
   DEFAULT_SETTINGS,
   DEFAULT_TAGS,
 } from '../data/defaults';
 import {AppSettings, Category, Expense, PaymentMethod, RecurringRule} from '../types/expense';
 import {computeBudgets} from '../utils/analytics';
-import {toLocalMonthKey} from '../utils/formatters';
+import {toLocalDateKey, toLocalMonthKey} from '../utils/formatters';
+import {billDay} from '../utils/months';
+import {persist} from '../utils/platform';
 
 const KEYS = {
   expenses: 'slatetap_v1_expenses',
@@ -18,7 +19,6 @@ const KEYS = {
   tags: 'slatetap_v1_tags',
   recurring: 'slatetap_v1_recurring',
   settings: 'slatetap_v1_settings',
-  seeded: 'slatetap_v1_seeded',
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -44,16 +44,9 @@ export interface UndoState {
 }
 
 export function useExpenseStore() {
-  const [expenses, setExpenses] = useState<Expense[]>(() => {
-    const alreadySeeded = localStorage.getItem(KEYS.seeded);
-    const saved = readJson<Expense[] | null>(KEYS.expenses, null);
-    if (saved !== null) return saved;
-    if (!alreadySeeded) {
-      localStorage.setItem(KEYS.seeded, '1');
-      return createSampleExpenses();
-    }
-    return [];
-  });
+  const [expenses, setExpenses] = useState<Expense[]>(() =>
+    readJson<Expense[]>(KEYS.expenses, [])
+  );
 
   const [categories, setCategories] = useState<Category[]>(() =>
     readJson<Category[]>(KEYS.categories, DEFAULT_CATEGORIES)
@@ -68,7 +61,7 @@ export function useExpenseStore() {
   );
 
   const [recurringRules, setRecurringRules] = useState<RecurringRule[]>(() =>
-    readJson<RecurringRule[]>(KEYS.recurring, DEFAULT_RECURRING_RULES)
+    readJson<RecurringRule[]>(KEYS.recurring, [])
   );
 
   const [settings, setSettings] = useState<AppSettings>(() => {
@@ -88,31 +81,43 @@ export function useExpenseStore() {
     return !(saved.security?.pinEnabled);
   });
 
+  // The app can stay open in the background for days, so "today" has to move on.
+  const [todayKey, setTodayKey] = useState(() => toLocalDateKey(new Date()));
+  useEffect(() => {
+    const refresh = () => setTodayKey(toLocalDateKey(new Date()));
+    const timer = window.setInterval(refresh, 30000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+
   const [undoState, setUndoState] = useState<UndoState | null>(null);
 
   // Sync changes to localStorage
   useEffect(() => {
-    localStorage.setItem(KEYS.expenses, JSON.stringify(expenses));
+    persist(KEYS.expenses, JSON.stringify(expenses));
   }, [expenses]);
 
   useEffect(() => {
-    localStorage.setItem(KEYS.categories, JSON.stringify(categories));
+    persist(KEYS.categories, JSON.stringify(categories));
   }, [categories]);
 
   useEffect(() => {
-    localStorage.setItem(KEYS.paymentMethods, JSON.stringify(paymentMethods));
+    persist(KEYS.paymentMethods, JSON.stringify(paymentMethods));
   }, [paymentMethods]);
 
   useEffect(() => {
-    localStorage.setItem(KEYS.tags, JSON.stringify(tags));
+    persist(KEYS.tags, JSON.stringify(tags));
   }, [tags]);
 
   useEffect(() => {
-    localStorage.setItem(KEYS.recurring, JSON.stringify(recurringRules));
+    persist(KEYS.recurring, JSON.stringify(recurringRules));
   }, [recurringRules]);
 
   useEffect(() => {
-    localStorage.setItem(KEYS.settings, JSON.stringify(settings));
+    persist(KEYS.settings, JSON.stringify(settings));
   }, [settings]);
 
   // Auto-log recurring rules that have autoLog === true when due this month
@@ -125,14 +130,14 @@ export function useExpenseStore() {
       (r) =>
         r.active &&
         r.autoLog &&
-        r.dayOfMonth <= todayDay &&
+        billDay(r.dayOfMonth, currentMonthKey) <= todayDay &&
         r.lastProcessedMonth !== currentMonthKey
     );
 
     if (toAutoLog.length === 0) return;
 
     const newExpenses: Expense[] = toAutoLog.map((rule) => {
-      const dt = new Date(now.getFullYear(), now.getMonth(), rule.dayOfMonth, 9, 0, 0, 0);
+      const dt = new Date(now.getFullYear(), now.getMonth(), billDay(rule.dayOfMonth, currentMonthKey), 9, 0, 0, 0);
       const iso = dt.toISOString();
       return {
         id: `exp_rec_${rule.id}_${currentMonthKey}`,
@@ -161,7 +166,7 @@ export function useExpenseStore() {
           : r
       )
     );
-  }, [recurringRules]);
+  }, [recurringRules, todayKey]);
 
   const dueRecurringRules = useMemo(() => {
     const now = new Date();
@@ -171,10 +176,10 @@ export function useExpenseStore() {
       (r) =>
         r.active &&
         !r.autoLog &&
-        r.dayOfMonth <= todayDay &&
+        billDay(r.dayOfMonth, currentMonthKey) <= todayDay &&
         r.lastProcessedMonth !== currentMonthKey
     );
-  }, [recurringRules]);
+  }, [recurringRules, todayKey]);
 
   const addExpense = useCallback(
     (input: {
@@ -279,6 +284,12 @@ export function useExpenseStore() {
     if (!undoState) return;
     if (undoState.type === 'added') {
       setExpenses((prev) => prev.filter((e) => e.id !== undoState.expense.id));
+      const {recurringRuleId} = undoState.expense;
+      if (recurringRuleId) {
+        setRecurringRules((prev) =>
+          prev.map((r) => (r.id === recurringRuleId ? {...r, lastProcessedMonth: undefined} : r))
+        );
+      }
     } else {
       setExpenses((prev) => [undoState.expense, ...prev]);
     }
@@ -392,13 +403,13 @@ export function useExpenseStore() {
   }, []);
 
   const loadSampleData = useCallback(() => {
-    localStorage.setItem(KEYS.seeded, '1');
     setExpenses(createSampleExpenses());
+    setUndoState(null);
   }, []);
 
   const clearAllExpenses = useCallback(() => {
-    localStorage.setItem(KEYS.seeded, '1');
     setExpenses([]);
+    setUndoState(null);
   }, []);
 
   const exportFullBackup = useCallback(() => {
@@ -439,6 +450,7 @@ export function useExpenseStore() {
         }));
       }
       setExpenses(parsed.expenses);
+      setUndoState(null);
       return {
         ok: true,
         message: `Imported ${parsed.expenses.length} expenses successfully.`,
@@ -472,6 +484,7 @@ export function useExpenseStore() {
     isUnlocked,
     setIsUnlocked,
     undoState,
+    todayKey,
     addExpense,
     updateExpense,
     deleteExpense,

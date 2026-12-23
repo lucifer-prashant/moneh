@@ -1,35 +1,29 @@
 import React, {useRef, useState} from 'react';
-import {
-  Archive,
-  ArrowDown,
-  ArrowUp,
-  Download,
-  Fingerprint,
-  Lock,
-  Plus,
-  ShieldCheck,
-  Smartphone,
-  Sparkles,
-  Trash2,
-  Upload,
-  Zap,
-} from 'lucide-react';
+import {ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Plus, X} from 'lucide-react';
 import {CATEGORY_COLOR_SWATCHES} from '../data/defaults';
 import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
+import {useBackHandler} from '../utils/backStack';
 import {
   createRandomSalt,
   exportExpensesToCsv,
+  formatDateFriendly,
   hashPin,
   isWebAuthnSupported,
   registerBiometricCredential,
   toLocalDateKey,
 } from '../utils/formatters';
-import {
-  CATEGORY_ICON_OPTIONS,
-  DynamicIcon,
-  PAYMENT_ICON_OPTIONS,
-} from './IconPicker';
-import {PWAInstallButton} from './PWAInstallButton';
+import {isNativeApp, persist, saveTextFile} from '../utils/platform';
+import {CATEGORY_ICON_OPTIONS, DynamicIcon} from './IconPicker';
+import {CategoryIcon, Chip, Field, fieldClass, primaryButton, quietButton, Sheet, Toggle} from './ui';
+
+const LAST_BACKUP_KEY = 'slatetap_v1_last_backup';
+
+const CURRENCIES = [
+  {symbol: '₹', format: 'en-IN' as const},
+  {symbol: '$', format: 'en-US' as const},
+  {symbol: '€', format: 'en-US' as const},
+  {symbol: '£', format: 'en-US' as const},
+];
 
 interface SettingsViewProps {
   expenses: Expense[];
@@ -39,708 +33,294 @@ interface SettingsViewProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onUpdateSecurity: (patch: Partial<AppSettings['security']>) => void;
-  onSaveCategory: (cat: Omit<Category, 'order'> & {order?: number}) => void;
+  onSaveCategory: (category: Omit<Category, 'order'>) => void;
   onMoveCategory: (id: string, dir: -1 | 1) => void;
-  onSavePaymentMethod: (pm: Omit<PaymentMethod, 'order'> & {order?: number}) => void;
+  onSavePaymentMethod: (method: Omit<PaymentMethod, 'order'>) => void;
   onAddTag: (tag: string) => void;
   onRemoveTag: (tag: string) => void;
   onExportBackup: () => string;
   onImportBackup: (raw: string) => {ok: boolean; message: string};
   onLoadSampleData: () => void;
   onClearAllExpenses: () => void;
-  onOpenQuickEntry: () => void;
-  onLockNow: () => void;
+  onClose: () => void;
 }
 
-const CURRENCY_PRESETS = [
-  {symbol: '₹', label: 'INR (₹)', format: 'en-IN' as const},
-  {symbol: '$', label: 'USD ($)', format: 'en-US' as const},
-  {symbol: '€', label: 'EUR (€)', format: 'en-US' as const},
-  {symbol: '£', label: 'GBP (£)', format: 'en-US' as const},
-];
+const Section: React.FC<{title: string; children: React.ReactNode}> = ({title, children}) => (
+  <section className="border-t border-white/10 py-6">
+    <h2 className="mb-3 text-base font-semibold">{title}</h2>
+    {children}
+  </section>
+);
 
-export const SettingsView: React.FC<SettingsViewProps> = ({
-  expenses,
-  categories,
-  paymentMethods,
-  tags,
-  settings,
-  onUpdateSettings,
-  onUpdateSecurity,
-  onSaveCategory,
-  onMoveCategory,
-  onSavePaymentMethod,
-  onAddTag,
-  onRemoveTag,
-  onExportBackup,
-  onImportBackup,
-  onLoadSampleData,
-  onClearAllExpenses,
-  onOpenQuickEntry,
-  onLockNow,
-}) => {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
-  // New Category form
-  const [newCatName, setNewCatName] = useState('');
-  const [newCatIcon, setNewCatIcon] = useState('tag');
-  const [newCatColor, setNewCatColor] = useState(CATEGORY_COLOR_SWATCHES[0]);
-  const [newCatLimit, setNewCatLimit] = useState('');
-
-  // New Payment Method form
-  const [newPmName, setNewPmName] = useState('');
-  const [newPmIcon, setNewPmIcon] = useState('smartphone');
-
-  // New Tag form
+export const SettingsView: React.FC<SettingsViewProps> = (props) => {
+  const {expenses, categories, paymentMethods, tags, settings, onUpdateSettings} = props;
+  const {security} = settings;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [message, setMessage] = useState('');
+  const [editing, setEditing] = useState<Category | 'new' | null>(null);
+  const [newMethod, setNewMethod] = useState('');
   const [newTag, setNewTag] = useState('');
-
-  // PIN setup
-  const [pinDraft, setPinDraft] = useState('');
-  const [pinLength, setPinLength] = useState<4 | 6>(settings.security.pinLength);
+  const [pin, setPin] = useState('');
+  const [pendingImport, setPendingImport] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [lastBackup, setLastBackup] = useState(() => localStorage.getItem(LAST_BACKUP_KEY));
 
-  const flashMsg = (msg: string) => {
-    setStatusMessage(msg);
-    window.setTimeout(() => setStatusMessage(null), 3500);
-  };
-
-  const handleAddCategory = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCatName.trim()) return;
-    const lim = newCatLimit ? parseFloat(newCatLimit) : null;
-    onSaveCategory({
-      id: `cat_${Date.now()}`,
-      name: newCatName.trim(),
-      iconKey: newCatIcon,
-      colorHex: newCatColor,
-      archived: false,
-      monthlyLimit: lim && lim > 0 ? lim : null,
-    });
-    setNewCatName('');
-    setNewCatLimit('');
-    flashMsg('Category added');
-  };
-
-  const handleAddPaymentMethod = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPmName.trim()) return;
-    onSavePaymentMethod({
-      id: `pm_${Date.now()}`,
-      name: newPmName.trim(),
-      iconKey: newPmIcon,
-      archived: false,
-    });
-    setNewPmName('');
-    flashMsg('Payment method added');
-  };
-
-  const handleSetPin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (pinDraft.length !== pinLength || !/^\d+$/.test(pinDraft)) {
-      flashMsg(`PIN must be exactly ${pinLength} digits`);
-      return;
-    }
-    const salt = createRandomSalt();
-    const hash = await hashPin(pinDraft, salt);
-    onUpdateSecurity({
-      pinEnabled: true,
-      pinLength,
-      pinSalt: salt,
-      pinHash: hash,
-    });
-    setPinDraft('');
-    flashMsg(`${pinLength}-digit PIN protection enabled`);
-  };
-
-  const handleEnableBiometric = async () => {
-    if (!isWebAuthnSupported()) {
-      flashMsg('Biometric WebAuthn is not supported in this browser');
-      return;
-    }
-    const credId = await registerBiometricCredential();
-    if (credId) {
-      onUpdateSecurity({
-        biometricEnabled: true,
-        credentialId: credId,
-      });
-      flashMsg('Device fingerprint / biometric unlock registered');
-    } else {
-      flashMsg('Biometric setup cancelled or unavailable on this device');
-    }
-  };
-
-  const handleDownloadJson = () => {
-    const raw = onExportBackup();
-    const blob = new Blob([raw], {type: 'application/json'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `slatetap-backup-${toLocalDateKey(new Date())}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleDownloadCsv = () => {
-    const csv = exportExpensesToCsv(expenses, categories, paymentMethods);
-    const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `slatetap-all-expenses-${toLocalDateKey(new Date())}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    const res = onImportBackup(text);
-    flashMsg(res.message);
-    e.target.value = '';
-  };
+  useBackHandler(props.onClose);
 
   const sortedCategories = [...categories].sort((a, b) => a.order - b.order);
-  const sortedPaymentMethods = [...paymentMethods].sort((a, b) => a.order - b.order);
+  const today = toLocalDateKey(new Date());
+
+  const savePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pin.length !== 4 && pin.length !== 6) return;
+    const pinSalt = createRandomSalt();
+    props.onUpdateSecurity({
+      pinEnabled: true,
+      pinLength: pin.length as 4 | 6,
+      pinSalt,
+      pinHash: await hashPin(pin, pinSalt),
+    });
+    setPin('');
+    setMessage('PIN lock is on.');
+  };
+
+  const setUpFingerprint = async () => {
+    const credentialId = await registerBiometricCredential();
+    if (credentialId) props.onUpdateSecurity({biometricEnabled: true, credentialId});
+    setMessage(credentialId ? 'Fingerprint unlock is on.' : 'Fingerprint setup did not finish.');
+  };
+
+  const backUp = async () => {
+    const done = await saveTextFile(
+      `slatetap-backup-${today}.json`,
+      props.onExportBackup(),
+      'application/json'
+    );
+    if (!done) return;
+    persist(LAST_BACKUP_KEY, today);
+    setLastBackup(today);
+  };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5 space-y-6 pb-24 lg:pb-12">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-50">Customize &amp; S24 FE Setup</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Budgets, categories, payment rails, security lock, and Android PWA trigger
-          </p>
-        </div>
-        <PWAInstallButton />
+    <div className="px-4 pb-10">
+      <div className="sticky top-0 z-10 -mx-4 flex items-center gap-1 bg-black px-2 pt-2 pb-2">
+        <button
+          type="button"
+          aria-label="Back"
+          onClick={props.onClose}
+          className="flex h-12 w-12 items-center justify-center text-slate-200"
+        >
+          <ArrowLeft className="h-5 w-5" />
+        </button>
+        <h1 className="text-xl font-semibold">Settings</h1>
       </div>
 
-      {statusMessage && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-xs font-medium text-emerald-200">
-          {statusMessage}
-        </div>
-      )}
-
-      {/* 1. Samsung S24 FE Double-Press & Standalone Install Guide */}
-      <section className="rounded-2xl border border-emerald-500/25 bg-[#0C0E12] p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-50">
-                Samsung S24 FE Standalone App &amp; Double-Press Power Trigger
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Runs standalone on Android via Chrome WebAPK — no Android Studio or .exe needed.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenQuickEntry}
-            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-black hover:bg-emerald-400 transition whitespace-nowrap"
-          >
-            <Zap className="w-3.5 h-3.5" />
-            <span>Test Quick Entry</span>
-          </button>
-        </div>
-
-        <ol className="space-y-2 text-xs text-slate-300 list-decimal list-inside bg-black/50 rounded-xl p-4 border border-white/8">
-          <li>
-            Open SlateTap in <strong className="text-white">Chrome</strong> on your Galaxy S24 FE
-            and tap <strong className="text-white">Install App</strong> (or Chrome menu{' '}
-            <code className="font-mono-tabular text-emerald-300">⋮</code> →{' '}
-            <strong className="text-white">Add to Home screen → Install</strong>).
-          </li>
-          <li>
-            On your S24 FE, open{' '}
-            <strong className="text-white">
-              Settings → Advanced features → Side button
-            </strong>
-            .
-          </li>
-          <li>
-            Under <strong className="text-white">Double press</strong>, choose{' '}
-            <strong className="text-white">Open app</strong> and select{' '}
-            <strong className="text-emerald-300">SlateTap</strong>.
-          </li>
-          <li>
-            Enable <strong className="text-white">Launch straight into Quick Entry</strong> below so
-            double-pressing the power button opens directly to the minimal keypad &amp; category
-            screen.
-          </li>
-        </ol>
-
-        <div className="text-[11px] text-slate-400">
-          Direct Quick-Capture URL for Samsung Modes &amp; Routines:{' '}
-          <code className="font-mono-tabular text-emerald-400">
-            {typeof window !== 'undefined' ? `${window.location.origin}/?mode=quick` : '/?mode=quick'}
-          </code>
-        </div>
-      </section>
-
-      {/* 2. Quick-Entry Preferences */}
-      <section className="rounded-2xl border border-white/8 bg-[#0C0E12] p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-100">Quick-Entry Behavior</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {[
-            {
-              key: 'launchIntoQuickEntry' as const,
-              title: 'Launch straight into Quick Entry',
-              desc: 'Recommended when mapped to S24 FE double-press side button',
-            },
-            {
-              key: 'quickEntryShowPayment' as const,
-              title: 'Show payment rail strip',
-              desc: 'Switch UPI, Cash, Credit/Debit, Bank on Quick Entry',
-            },
-            {
-              key: 'quickEntryShowTags' as const,
-              title: 'Show tags toggle on Quick Entry',
-              desc: 'Keep off for an ultra-minimal Amount + Category screen',
-            },
-            {
-              key: 'quickEntryShowNote' as const,
-              title: 'Show note toggle on Quick Entry',
-              desc: 'Optional merchant note button on the keypad screen',
-            },
-            {
-              key: 'hapticsEnabled' as const,
-              title: 'Haptic vibration on save',
-              desc: 'Subtle tactile confirmation when logging an expense',
-            },
-          ].map((item) => (
-            <label
-              key={item.key}
-              className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/40 p-3 cursor-pointer"
-            >
-              <div>
-                <div className="text-xs font-medium text-slate-200">{item.title}</div>
-                <div className="text-[11px] text-slate-500">{item.desc}</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings[item.key]}
-                onChange={(e) => onUpdateSettings({[item.key]: e.target.checked})}
-                className="w-4 h-4 accent-emerald-500 shrink-0"
-              />
-            </label>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <label className="block">
-            <span className="text-xs text-slate-400 block mb-1">Default Category</span>
-            <select
-              value={settings.defaultCategoryId}
-              onChange={(e) => onUpdateSettings({defaultCategoryId: e.target.value})}
-              className="w-full min-h-[42px] rounded-xl border border-white/10 bg-black px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-            >
-              {sortedCategories
-                .filter((c) => !c.archived)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <label className="block">
-            <span className="text-xs text-slate-400 block mb-1">Default Payment Method</span>
-            <select
-              value={settings.defaultPaymentMethodId}
-              onChange={(e) => onUpdateSettings({defaultPaymentMethodId: e.target.value})}
-              className="w-full min-h-[42px] rounded-xl border border-white/10 bg-black px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-            >
-              {sortedPaymentMethods
-                .filter((p) => !p.archived)
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-        </div>
-      </section>
-
-      {/* 3. Budgets & Currency */}
-      <section className="rounded-2xl border border-white/8 bg-[#0C0E12] p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-100">Monthly Budget &amp; Currency</h2>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="block">
-            <span className="text-xs text-slate-400 block mb-1">
-              Overall Monthly Budget ({settings.currencySymbol})
-            </span>
-            <input
-              type="number"
-              min="0"
-              placeholder="No limit"
-              value={settings.monthlyBudget ?? ''}
-              onChange={(e) => {
-                const v = e.target.value;
-                onUpdateSettings({monthlyBudget: v ? parseFloat(v) : null});
-              }}
-              className="w-full min-h-[44px] rounded-xl border border-white/10 bg-black px-3 text-sm font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
-            />
-            <span className="text-[11px] text-slate-500 mt-1 block">
-              Triggers alerts automatically at 80% and 100%.
-            </span>
-          </label>
-
-          <div>
-            <span className="text-xs text-slate-400 block mb-1">Currency &amp; Format</span>
-            <div className="flex flex-wrap gap-1.5 mb-2">
-              {CURRENCY_PRESETS.map((cp) => (
-                <button
-                  key={cp.symbol}
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({
-                      currencySymbol: cp.symbol,
-                      numberFormat: cp.format,
-                    })
-                  }
-                  className={`min-h-[36px] px-3 rounded-xl border text-xs font-medium ${
-                    settings.currencySymbol === cp.symbol
-                      ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-200'
-                      : 'border-white/10 bg-black text-slate-300'
-                  }`}
-                >
-                  {cp.label}
-                </button>
-              ))}
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="text"
-                maxLength={4}
-                value={settings.currencySymbol}
-                onChange={(e) => onUpdateSettings({currencySymbol: e.target.value || '₹'})}
-                placeholder="Symbol"
-                className="min-h-[38px] rounded-xl border border-white/10 bg-black px-2.5 text-xs text-white"
-              />
-              <select
-                value={settings.numberFormat}
-                onChange={(e) =>
-                  onUpdateSettings({numberFormat: e.target.value as 'en-IN' | 'en-US'})
-                }
-                className="min-h-[38px] rounded-xl border border-white/10 bg-black px-2 text-xs text-white"
-              >
-                <option value="en-IN">1,00,000 (IN)</option>
-                <option value="en-US">100,000 (Intl)</option>
-              </select>
-              <select
-                value={String(settings.decimals)}
-                onChange={(e) =>
-                  onUpdateSettings({decimals: Number(e.target.value) as 0 | 2})
-                }
-                className="min-h-[38px] rounded-xl border border-white/10 bg-black px-2 text-xs text-white"
-              >
-                <option value="0">0 decimals</option>
-                <option value="2">2 decimals</option>
-              </select>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 4. Categories & Category Limits */}
-      <section className="rounded-2xl border border-white/8 bg-[#0C0E12] p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-100">
-          Categories &amp; Category Limits
-        </h2>
-
-        <form onSubmit={handleAddCategory} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-          <input
-            type="text"
-            value={newCatName}
-            onChange={(e) => setNewCatName(e.target.value)}
-            placeholder="New category name"
-            className="sm:col-span-4 min-h-[42px] rounded-xl border border-white/10 bg-black px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-          />
-          <select
-            value={newCatIcon}
-            onChange={(e) => setNewCatIcon(e.target.value)}
-            className="sm:col-span-3 min-h-[42px] rounded-xl border border-white/10 bg-black px-2.5 text-xs text-white"
-          >
-            {CATEGORY_ICON_OPTIONS.map((ic) => (
-              <option key={ic.key} value={ic.key}>
-                {ic.label}
-              </option>
-            ))}
-          </select>
+      <section className="pb-6 pt-2">
+        <Field label={`Monthly budget (${settings.currencySymbol})`}>
           <input
             type="number"
+            inputMode="numeric"
             min="0"
-            value={newCatLimit}
-            onChange={(e) => setNewCatLimit(e.target.value)}
-            placeholder={`Limit (${settings.currencySymbol})`}
-            className="sm:col-span-3 min-h-[42px] rounded-xl border border-white/10 bg-black px-3 text-xs font-mono-tabular text-white"
+            placeholder="No budget"
+            value={settings.monthlyBudget ?? ''}
+            onChange={(e) => {
+              const value = parseFloat(e.target.value);
+              onUpdateSettings({monthlyBudget: value > 0 ? value : null});
+            }}
+            className={`${fieldClass} num text-2xl font-semibold`}
           />
-          <button
-            type="submit"
-            className="sm:col-span-2 min-h-[42px] inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-500 text-black text-xs font-semibold hover:bg-emerald-400 transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add</span>
-          </button>
-          <div className="sm:col-span-12 flex items-center gap-1.5 pt-1">
-            {CATEGORY_COLOR_SWATCHES.map((hex) => (
+        </Field>
+      </section>
+
+      <Section title="Categories">
+        <ul>
+          {sortedCategories.map((c, i) => (
+            <li key={c.id} className="flex items-center">
               <button
-                key={hex}
                 type="button"
-                onClick={() => setNewCatColor(hex)}
-                className={`w-6 h-6 rounded-full border-2 transition ${
-                  newCatColor === hex ? 'border-white scale-110' : 'border-transparent'
-                }`}
-                style={{backgroundColor: hex}}
-                aria-label={`Pick color ${hex}`}
-              />
-            ))}
-          </div>
+                onClick={() => setEditing(c)}
+                className={`flex min-h-[56px] min-w-0 flex-1 items-center gap-3 text-left ${c.archived ? 'opacity-45' : ''}`}
+              >
+                <CategoryIcon category={c} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-base">{c.name}</span>
+                  {(c.archived || !!c.monthlyLimit) && (
+                    <span className="num block text-[13px] text-slate-500">
+                      {c.archived
+                        ? 'Hidden'
+                        : `${settings.currencySymbol}${c.monthlyLimit!.toLocaleString(settings.numberFormat)} limit`}
+                    </span>
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Move ${c.name} up`}
+                disabled={i === 0}
+                onClick={() => props.onMoveCategory(c.id, -1)}
+                className="flex h-12 w-10 items-center justify-center text-slate-400 disabled:opacity-20"
+              >
+                <ArrowUp className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Move ${c.name} down`}
+                disabled={i === sortedCategories.length - 1}
+                onClick={() => props.onMoveCategory(c.id, 1)}
+                className="flex h-12 w-10 items-center justify-center text-slate-400 disabled:opacity-20"
+              >
+                <ArrowDown className="h-4 w-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          onClick={() => setEditing('new')}
+          className={`${quietButton} mt-2 inline-flex items-center gap-1.5`}
+        >
+          <Plus className="h-4 w-4 text-emerald-400" />
+          Add category
+        </button>
+      </Section>
+
+      <Section title="Ways you pay">
+        <p className="mb-3 text-sm text-slate-400">Tap one to start with it every time.</p>
+        <ul>
+          {[...paymentMethods]
+            .sort((a, b) => a.order - b.order)
+            .map((p) => {
+              const isDefault = p.id === settings.defaultPaymentMethodId;
+              return (
+                <li key={p.id} className="flex min-h-[48px] items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={p.archived}
+                    onClick={() => onUpdateSettings({defaultPaymentMethodId: p.id})}
+                    className={`min-h-[48px] flex-1 text-left text-base ${p.archived ? 'text-slate-600' : ''}`}
+                  >
+                    {p.name}
+                    {isDefault && <span className="ml-2 text-sm text-emerald-400">Default</span>}
+                  </button>
+                  {!isDefault && (
+                    <button
+                      type="button"
+                      onClick={() => props.onSavePaymentMethod({...p, archived: !p.archived})}
+                      className="min-h-[48px] px-2 text-sm text-slate-400"
+                    >
+                      {p.archived ? 'Show' : 'Hide'}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+        </ul>
+        <form
+          className="mt-2 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newMethod.trim()) return;
+            props.onSavePaymentMethod({
+              id: `pm_${Date.now()}`,
+              name: newMethod.trim(),
+              iconKey: 'wallet',
+              archived: false,
+            });
+            setNewMethod('');
+          }}
+        >
+          <input
+            aria-label="New way to pay"
+            value={newMethod}
+            onChange={(e) => setNewMethod(e.target.value)}
+            placeholder="Add another"
+            className={fieldClass}
+          />
+          <button type="submit" className={quietButton}>
+            Add
+          </button>
         </form>
+      </Section>
 
-        <div className="divide-y divide-white/6 border border-white/8 rounded-xl overflow-hidden bg-black/40">
-          {sortedCategories.map((cat, idx) => (
-            <div
-              key={cat.id}
-              className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 ${
-                cat.archived ? 'opacity-45' : ''
-              }`}
+      <Section title="Tags">
+        <div className="flex flex-wrap gap-2">
+          {tags.map((t) => (
+            <button
+              key={t}
+              type="button"
+              aria-label={`Remove tag ${t}`}
+              onClick={() => props.onRemoveTag(t)}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-full bg-[#14181F] px-3.5 text-sm text-slate-200"
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-                  style={{backgroundColor: `${cat.colorHex}20`, color: cat.colorHex}}
-                >
-                  <DynamicIcon name={cat.iconKey} className="w-3.5 h-3.5" />
-                </span>
-                <span className="text-xs font-medium text-slate-200 truncate">
-                  {cat.name}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="No limit"
-                  value={cat.monthlyLimit ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    onSaveCategory({
-                      ...cat,
-                      monthlyLimit: v ? parseFloat(v) : null,
-                    });
-                  }}
-                  className="w-24 min-h-[34px] rounded-lg border border-white/10 bg-black px-2 text-xs font-mono-tabular text-slate-200"
-                  aria-label={`${cat.name} monthly limit`}
-                />
-                <button
-                  type="button"
-                  disabled={idx === 0}
-                  onClick={() => onMoveCategory(cat.id, -1)}
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-white/8 text-slate-400 hover:text-white disabled:opacity-30"
-                  aria-label="Move up"
-                >
-                  <ArrowUp className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={idx === sortedCategories.length - 1}
-                  onClick={() => onMoveCategory(cat.id, 1)}
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-white/8 text-slate-400 hover:text-white disabled:opacity-30"
-                  aria-label="Move down"
-                >
-                  <ArrowDown className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSaveCategory({...cat, archived: !cat.archived})}
-                  className="min-h-[34px] px-2.5 rounded-lg border border-white/8 text-[11px] text-slate-400 hover:text-white inline-flex items-center gap-1"
-                >
-                  <Archive className="w-3 h-3" />
-                  <span>{cat.archived ? 'Restore' : 'Hide'}</span>
-                </button>
-              </div>
-            </div>
+              {t}
+              <X className="h-3.5 w-3.5 text-slate-500" />
+            </button>
           ))}
         </div>
-      </section>
+        <form
+          className="mt-3 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            props.onAddTag(newTag);
+            setNewTag('');
+          }}
+        >
+          <input
+            aria-label="New tag"
+            value={newTag}
+            onChange={(e) => setNewTag(e.target.value)}
+            placeholder="Add a tag"
+            className={fieldClass}
+          />
+          <button type="submit" className={quietButton}>
+            Add
+          </button>
+        </form>
+      </Section>
 
-      {/* 5. Payment Methods & Custom Tags */}
-      <section className="rounded-2xl border border-white/8 bg-[#0C0E12] p-5 space-y-5">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-100 mb-3">Payment Methods</h2>
-          <form onSubmit={handleAddPaymentMethod} className="flex flex-wrap gap-2 mb-3">
-            <input
-              type="text"
-              value={newPmName}
-              onChange={(e) => setNewPmName(e.target.value)}
-              placeholder="Add custom method (e.g. RuPay UPI, Wallet)"
-              className="flex-1 min-w-[180px] min-h-[40px] rounded-xl border border-white/10 bg-black px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-            />
-            <select
-              value={newPmIcon}
-              onChange={(e) => setNewPmIcon(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-white/10 bg-black px-2.5 text-xs text-white"
-            >
-              {PAYMENT_ICON_OPTIONS.map((po) => (
-                <option key={po.key} value={po.key}>
-                  {po.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="min-h-[40px] px-4 rounded-xl bg-emerald-500 text-black text-xs font-semibold hover:bg-emerald-400 transition"
-            >
-              Add Method
-            </button>
-          </form>
-
-          <div className="flex flex-wrap gap-2">
-            {sortedPaymentMethods.map((pm) => (
-              <button
-                key={pm.id}
-                type="button"
-                onClick={() => onSavePaymentMethod({...pm, archived: !pm.archived})}
-                className={`min-h-[38px] inline-flex items-center gap-2 rounded-xl border px-3 text-xs transition ${
-                  pm.archived
-                    ? 'border-white/5 bg-black/20 text-slate-500 line-through'
-                    : 'border-white/10 bg-black/50 text-slate-200 hover:border-white/25'
-                }`}
-                title="Tap to hide or restore"
-              >
-                <DynamicIcon name={pm.iconKey} className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{pm.name}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="pt-4 border-t border-white/8">
-          <h2 className="text-sm font-semibold text-slate-100 mb-3">Custom Tags</h2>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!newTag.trim()) return;
-              onAddTag(newTag);
-              setNewTag('');
-            }}
-            className="flex gap-2 mb-3"
-          >
-            <input
-              type="text"
-              value={newTag}
-              onChange={(e) => setNewTag(e.target.value)}
-              placeholder="Add custom tag..."
-              className="flex-1 min-h-[40px] rounded-xl border border-white/10 bg-black px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-            />
-            <button
-              type="submit"
-              className="min-h-[40px] px-4 rounded-xl bg-white/10 text-xs font-medium text-white hover:bg-white/20 transition"
-            >
-              Add Tag
-            </button>
-          </form>
-          <div className="flex flex-wrap gap-1.5">
-            {tags.map((t) => (
-              <span
-                key={t}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-black/50 px-2.5 py-1 text-xs text-slate-300"
-              >
-                <span>{t}</span>
-                <button
-                  type="button"
-                  onClick={() => onRemoveTag(t)}
-                  className="text-slate-500 hover:text-rose-400"
-                  aria-label={`Remove tag ${t}`}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* 6. Data Protection (PIN & Biometrics) */}
-      <section className="rounded-2xl border border-white/8 bg-[#0C0E12] p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-sm font-semibold text-slate-100">
-              Data Protection (PIN &amp; Biometric Lock)
-            </h2>
-          </div>
-          {settings.security.pinEnabled && (
-            <button
-              type="button"
-              onClick={onLockNow}
-              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-black px-3 text-xs font-medium text-slate-200 hover:border-emerald-500/40"
-            >
-              <Lock className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Lock Now</span>
-            </button>
-          )}
-        </div>
-
-        <form onSubmit={handleSetPin} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <select
-            value={pinLength}
-            onChange={(e) => setPinLength(Number(e.target.value) as 4 | 6)}
-            className="sm:col-span-3 min-h-[42px] rounded-xl border border-white/10 bg-black px-3 text-xs text-white"
-          >
-            <option value={4}>4-digit PIN</option>
-            <option value={6}>6-digit PIN</option>
-          </select>
+      <Section title="PIN lock">
+        <form onSubmit={savePin} className="flex gap-2">
           <input
             type="password"
             inputMode="numeric"
-            maxLength={pinLength}
-            value={pinDraft}
-            onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, ''))}
-            placeholder={
-              settings.security.pinEnabled
-                ? `Enter new ${pinLength}-digit PIN to change`
-                : `Enter ${pinLength}-digit PIN`
-            }
-            className="sm:col-span-6 min-h-[42px] rounded-xl border border-white/10 bg-black px-3 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-500"
+            autoComplete="off"
+            maxLength={6}
+            aria-label="New PIN"
+            value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+            placeholder={security.pinEnabled ? 'New PIN' : '4 or 6 digits'}
+            className={fieldClass}
           />
           <button
             type="submit"
-            className="sm:col-span-3 min-h-[42px] rounded-xl bg-emerald-500 text-black text-xs font-semibold hover:bg-emerald-400 transition"
+            disabled={pin.length !== 4 && pin.length !== 6}
+            className={`${quietButton} shrink-0 disabled:opacity-40`}
           >
-            {settings.security.pinEnabled ? 'Update PIN' : 'Enable PIN'}
+            {security.pinEnabled ? 'Change' : 'Turn on'}
           </button>
         </form>
-
-        {settings.security.pinEnabled && (
-          <div className="space-y-3 pt-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleEnableBiometric}
-                className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition"
-              >
-                <Fingerprint className="w-4 h-4" />
-                <span>
-                  {settings.security.biometricEnabled
-                    ? 'Biometric Unlock Active (Re-register)'
-                    : 'Enable S24 FE Fingerprint Unlock'}
-                </span>
-              </button>
-
+        <p className="mt-2 text-sm text-slate-500">
+          There is no way to recover a forgotten PIN, so keep a backup.
+        </p>
+        {security.pinEnabled && (
+          <div className="mt-3">
+            <Toggle
+              label="Add expenses without the PIN"
+              hint="Past spending stays hidden"
+              checked={security.allowQuickEntryBypass}
+              onChange={(allowQuickEntryBypass) => props.onUpdateSecurity({allowQuickEntryBypass})}
+            />
+            <div className="mt-2 flex flex-wrap gap-2">
+              {/* Android's in-app web view has no fingerprint support for pages. */}
+              {!isNativeApp && isWebAuthnSupported() && !security.biometricEnabled && (
+                <button type="button" onClick={setUpFingerprint} className={quietButton}>
+                  Use fingerprint
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
-                  onUpdateSecurity({
+                  props.onUpdateSecurity({
                     pinEnabled: false,
                     pinHash: '',
                     pinSalt: '',
@@ -748,116 +328,259 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     credentialId: undefined,
                   })
                 }
-                className="min-h-[40px] rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition"
+                className={quietButton}
               >
-                Disable Lock
+                Turn off PIN
               </button>
             </div>
-
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-black/40 p-3 cursor-pointer">
-              <div>
-                <div className="text-xs font-medium text-slate-200">
-                  Allow Quick Entry without unlocking Insights
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Log expenses fast via power-button shortcut while keeping history locked
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.security.allowQuickEntryBypass}
-                onChange={(e) =>
-                  onUpdateSecurity({allowQuickEntryBypass: e.target.checked})
-                }
-                className="w-4 h-4 accent-emerald-500 shrink-0"
-              />
-            </label>
           </div>
         )}
-      </section>
+      </Section>
 
-      {/* 7. Data Backup & Reset */}
-      <section className="rounded-2xl border border-white/8 bg-[#0C0E12] p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-100">
-          Offline Data Backup &amp; Portability
-        </h2>
-        <div className="flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            onClick={handleDownloadCsv}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-white/10 bg-black px-3.5 text-xs font-medium text-slate-200 hover:border-white/25 transition"
-          >
-            <Download className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Export CSV</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadJson}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-white/10 bg-black px-3.5 text-xs font-medium text-slate-200 hover:border-white/25 transition"
-          >
-            <Download className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Full JSON Backup</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-white/10 bg-black px-3.5 text-xs font-medium text-slate-200 hover:border-white/25 transition"
-          >
-            <Upload className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Import JSON Backup</span>
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json"
-            onChange={handleImportFile}
-            className="hidden"
+      <Section title="Currency">
+        <div className="flex flex-wrap gap-2">
+          {CURRENCIES.map((c) => (
+            <Chip
+              key={c.symbol}
+              active={settings.currencySymbol === c.symbol}
+              onClick={() =>
+                onUpdateSettings({currencySymbol: c.symbol, numberFormat: c.format})
+              }
+            >
+              {c.symbol}
+            </Chip>
+          ))}
+        </div>
+        <div className="mt-2">
+          <Toggle
+            label="Show paise and cents"
+            checked={settings.decimals === 2}
+            onChange={(on) => onUpdateSettings({decimals: on ? 2 : 0})}
           />
+          <Toggle
+            label="Vibrate when saving"
+            checked={settings.hapticsEnabled}
+            onChange={(hapticsEnabled) => onUpdateSettings({hapticsEnabled})}
+          />
+        </div>
+      </Section>
+
+      <Section title="Backup">
+        <p className="mb-3 text-sm text-slate-400">
+          Your expenses are only on this phone. Save a copy to Drive or send it to yourself now and
+          then. {lastBackup ? `Last backup: ${formatDateFriendly(lastBackup)}.` : 'No backup yet.'}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={backUp} className={quietButton}>
+            Back up
+          </button>
+          <button type="button" onClick={() => fileInput.current?.click()} className={quietButton}>
+            Restore
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void saveTextFile(
+                `slatetap-expenses-${today}.csv`,
+                exportExpensesToCsv(expenses, categories, paymentMethods),
+                'text/csv'
+              )
+            }
+            className={quietButton}
+          >
+            Export for Excel
+          </button>
+          {/* The sample replaces every expense, so only offer it when there are none. */}
+          {expenses.length === 0 && (
+            <button type="button" onClick={props.onLoadSampleData} className={quietButton}>
+              Try sample data
+            </button>
+          )}
+        </div>
+        <input
+          ref={fileInput}
+          type="file"
+          aria-label="Backup file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) setPendingImport(await file.text());
+          }}
+        />
+      </Section>
+
+      <Section title="Open with the side button">
+        <p className="text-sm leading-relaxed text-slate-400">
+          On a Galaxy phone, go to Settings, Advanced features, Side button. Under Double press,
+          choose Open app and pick SlateTap.
+        </p>
+      </Section>
+
+      {expenses.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setConfirmClear(true)}
+          className="flex min-h-[52px] w-full items-center justify-between border-t border-white/10 text-base text-rose-400"
+        >
+          Delete all expenses
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      )}
+
+      {message && (
+        <Sheet title={message} onClose={() => setMessage('')}>
+          <button type="button" onClick={() => setMessage('')} className={primaryButton}>
+            OK
+          </button>
+        </Sheet>
+      )}
+
+      {pendingImport !== null && (
+        <Sheet title="Restore this backup?" onClose={() => setPendingImport(null)}>
+          <p className="mb-5 text-base text-slate-300">
+            It replaces everything in the app now, including {expenses.length}{' '}
+            {expenses.length === 1 ? 'expense' : 'expenses'}.
+          </p>
           <button
             type="button"
             onClick={() => {
-              onLoadSampleData();
-              flashMsg('Loaded sample Indian spending month');
+              setMessage(props.onImportBackup(pendingImport).message);
+              setPendingImport(null);
             }}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-white/10 bg-black px-3.5 text-xs font-medium text-slate-200 hover:border-white/25 transition"
+            className={primaryButton}
           >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Load Sample Month</span>
+            Restore
           </button>
+        </Sheet>
+      )}
 
-          {!confirmClear ? (
-            <button
-              type="button"
-              onClick={() => setConfirmClear(true)}
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear All Expenses</span>
-            </button>
-          ) : (
-            <div className="inline-flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onClearAllExpenses();
-                  setConfirmClear(false);
-                  flashMsg('All expenses cleared');
-                }}
-                className="min-h-[42px] rounded-xl bg-rose-500 px-3.5 text-xs font-semibold text-white"
-              >
-                Confirm Clear
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmClear(false)}
-                className="min-h-[42px] rounded-xl border border-white/10 px-3 text-xs text-slate-300"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-        </div>
-      </section>
+      {confirmClear && (
+        <Sheet title="Delete all expenses?" onClose={() => setConfirmClear(false)}>
+          <p className="mb-5 text-base text-slate-300">
+            This removes {expenses.length} {expenses.length === 1 ? 'expense' : 'expenses'} and
+            cannot be undone. Categories, bills and settings stay.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              props.onClearAllExpenses();
+              setConfirmClear(false);
+            }}
+            className="min-h-[52px] w-full rounded-xl bg-rose-500 text-base font-semibold text-white"
+          >
+            Delete all
+          </button>
+        </Sheet>
+      )}
+
+      {editing && (
+        <CategorySheet
+          category={editing === 'new' ? null : editing}
+          currencySymbol={settings.currencySymbol}
+          onSave={(category) => {
+            props.onSaveCategory(category);
+            setEditing(null);
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </div>
+  );
+};
+
+const CategorySheet: React.FC<{
+  category: Category | null;
+  currencySymbol: string;
+  onSave: (category: Omit<Category, 'order'>) => void;
+  onClose: () => void;
+}> = ({category, currencySymbol, onSave, onClose}) => {
+  const [name, setName] = useState(category?.name ?? '');
+  const [limit, setLimit] = useState(category?.monthlyLimit ? String(category.monthlyLimit) : '');
+  const [iconKey, setIconKey] = useState(category?.iconKey ?? 'tag');
+  const [colorHex, setColorHex] = useState(category?.colorHex ?? CATEGORY_COLOR_SWATCHES[0]);
+  const [visible, setVisible] = useState(!category?.archived);
+
+  return (
+    <Sheet title={category ? 'Edit category' : 'New category'} onClose={onClose}>
+      <form
+        className="space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!name.trim()) return;
+          const parsed = parseFloat(limit);
+          onSave({
+            id: category?.id ?? `cat_${Date.now()}`,
+            name: name.trim(),
+            iconKey,
+            colorHex,
+            archived: !visible,
+            monthlyLimit: parsed > 0 ? parsed : null,
+          });
+        }}
+      >
+        <Field label="Name">
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className={fieldClass}
+          />
+        </Field>
+        <Field label={`Monthly limit (${currencySymbol})`}>
+          <input
+            type="number"
+            inputMode="numeric"
+            min="0"
+            value={limit}
+            onChange={(e) => setLimit(e.target.value)}
+            placeholder="No limit"
+            className={fieldClass}
+          />
+        </Field>
+        <div>
+          <span className="mb-1.5 block text-sm text-slate-400">Icon</span>
+          <div className="grid grid-cols-6 gap-2">
+            {CATEGORY_ICON_OPTIONS.map((o) => (
+              <button
+                key={o.key}
+                type="button"
+                aria-label={o.label}
+                aria-pressed={iconKey === o.key}
+                onClick={() => setIconKey(o.key)}
+                className={`flex h-12 items-center justify-center rounded-xl ${
+                  iconKey === o.key ? 'bg-white text-black' : 'bg-[#14181F] text-slate-300'
+                }`}
+              >
+                <DynamicIcon name={o.key} className="h-5 w-5" />
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <span className="mb-1.5 block text-sm text-slate-400">Color</span>
+          <div className="grid grid-cols-5 gap-2">
+            {CATEGORY_COLOR_SWATCHES.map((hex, i) => (
+              <button
+                key={hex}
+                type="button"
+                aria-label={`Color ${i + 1}`}
+                aria-pressed={colorHex === hex}
+                onClick={() => setColorHex(hex)}
+                className={`h-11 rounded-xl ${colorHex === hex ? 'ring-2 ring-white ring-offset-2 ring-offset-[#0C0E12]' : ''}`}
+                style={{backgroundColor: hex}}
+              />
+            ))}
+          </div>
+        </div>
+        {category && (
+          <Toggle label="Show on the Add screen" checked={visible} onChange={setVisible} />
+        )}
+        <button type="submit" disabled={!name.trim()} className={primaryButton}>
+          Save category
+        </button>
+      </form>
+    </Sheet>
   );
 };

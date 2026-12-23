@@ -1,15 +1,15 @@
-import {AppSettings, Category, Expense, FilterState, PaymentMethod, RecurringRule} from '../types/expense';
+import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
 
 export const DEFAULT_CATEGORIES: Category[] = [
-  {id: 'cat_food', name: 'Food & Chai', iconKey: 'utensils', colorHex: '#10B981', order: 0, archived: false, monthlyLimit: 8000},
-  {id: 'cat_groceries', name: 'Groceries', iconKey: 'shopping-bag', colorHex: '#34D399', order: 1, archived: false, monthlyLimit: 6000},
-  {id: 'cat_transport', name: 'Transport', iconKey: 'car', colorHex: '#38BDF8', order: 2, archived: false, monthlyLimit: 4000},
-  {id: 'cat_utilities', name: 'Bills & Power', iconKey: 'zap', colorHex: '#F59E0B', order: 3, archived: false, monthlyLimit: 5000},
-  {id: 'cat_housing', name: 'Rent & Home', iconKey: 'home', colorHex: '#818CF8', order: 4, archived: false, monthlyLimit: 18000},
-  {id: 'cat_shopping', name: 'Shopping', iconKey: 'tag', colorHex: '#F472B6', order: 5, archived: false, monthlyLimit: 5000},
+  {id: 'cat_food', name: 'Food & Chai', iconKey: 'utensils', colorHex: '#10B981', order: 0, archived: false, monthlyLimit: null},
+  {id: 'cat_groceries', name: 'Groceries', iconKey: 'shopping-bag', colorHex: '#34D399', order: 1, archived: false, monthlyLimit: null},
+  {id: 'cat_transport', name: 'Transport', iconKey: 'car', colorHex: '#38BDF8', order: 2, archived: false, monthlyLimit: null},
+  {id: 'cat_utilities', name: 'Bills & Power', iconKey: 'zap', colorHex: '#F59E0B', order: 3, archived: false, monthlyLimit: null},
+  {id: 'cat_housing', name: 'Rent & Home', iconKey: 'home', colorHex: '#818CF8', order: 4, archived: false, monthlyLimit: null},
+  {id: 'cat_shopping', name: 'Shopping', iconKey: 'tag', colorHex: '#F472B6', order: 5, archived: false, monthlyLimit: null},
   {id: 'cat_health', name: 'Health', iconKey: 'heart-pulse', colorHex: '#FB7185', order: 6, archived: false, monthlyLimit: null},
   {id: 'cat_invest', name: 'Investments', iconKey: 'trending-up', colorHex: '#2DD4BF', order: 7, archived: false, monthlyLimit: null},
-  {id: 'cat_subs', name: 'Subscriptions', iconKey: 'repeat', colorHex: '#A78BFA', order: 8, archived: false, monthlyLimit: 2000},
+  {id: 'cat_subs', name: 'Subscriptions', iconKey: 'repeat', colorHex: '#A78BFA', order: 8, archived: false, monthlyLimit: null},
 ];
 
 export const DEFAULT_PAYMENT_METHODS: PaymentMethod[] = [
@@ -29,70 +29,12 @@ export const DEFAULT_TAGS: string[] = [
   'Travel',
 ];
 
-export const DEFAULT_RECURRING_RULES: RecurringRule[] = [
-  {
-    id: 'rec_rent',
-    title: 'Rent',
-    amount: 15000,
-    categoryId: 'cat_housing',
-    paymentMethodId: 'pm_bank',
-    dayOfMonth: 1,
-    autoLog: false,
-    active: true,
-  },
-  {
-    id: 'rec_electricity',
-    title: 'Electricity',
-    amount: 1850,
-    categoryId: 'cat_utilities',
-    paymentMethodId: 'pm_upi',
-    dayOfMonth: 5,
-    autoLog: false,
-    active: true,
-  },
-  {
-    id: 'rec_internet',
-    title: 'Internet',
-    amount: 999,
-    categoryId: 'cat_utilities',
-    paymentMethodId: 'pm_upi',
-    dayOfMonth: 10,
-    autoLog: false,
-    active: true,
-  },
-  {
-    id: 'rec_subs',
-    title: 'Subscriptions',
-    amount: 649,
-    categoryId: 'cat_subs',
-    paymentMethodId: 'pm_credit',
-    dayOfMonth: 15,
-    autoLog: false,
-    active: true,
-  },
-  {
-    id: 'rec_invest',
-    title: 'Monthly investments',
-    amount: 5000,
-    categoryId: 'cat_invest',
-    paymentMethodId: 'pm_bank',
-    dayOfMonth: 7,
-    autoLog: false,
-    active: true,
-  },
-];
-
 export const DEFAULT_SETTINGS: AppSettings = {
   currencySymbol: '₹',
   currencyPosition: 'prefix',
   decimals: 0,
   numberFormat: 'en-IN',
-  monthlyBudget: 45000,
-  launchIntoQuickEntry: false,
-  quickEntryShowPayment: true,
-  quickEntryShowTags: false,
-  quickEntryShowNote: false,
-  defaultCategoryId: 'cat_food',
+  monthlyBudget: null,
   defaultPaymentMethodId: 'pm_upi',
   hapticsEnabled: true,
   security: {
@@ -103,20 +45,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
     biometricEnabled: false,
     allowQuickEntryBypass: true,
   },
-};
-
-export const DEFAULT_FILTER_STATE: FilterState = {
-  searchQuery: '',
-  datePreset: '30d',
-  customStart: '',
-  customEnd: '',
-  categoryIds: [],
-  paymentMethodIds: [],
-  tags: [],
-  timeOfDay: 'all',
-  minAmount: '',
-  maxAmount: '',
-  sortBy: 'newest',
 };
 
 export const CATEGORY_COLOR_SWATCHES = [

@@ -1,8 +1,4 @@
-export type AppTab = 'quick' | 'insights' | 'ledger' | 'recurring' | 'settings';
-
-export type DatePreset = 'today' | '7d' | '30d' | 'month' | 'all' | 'custom';
-export type TimeOfDayFilter = 'all' | 'morning' | 'afternoon' | 'evening' | 'night';
-export type SortOption = 'newest' | 'oldest' | 'highest' | 'lowest';
+export type AppTab = 'add' | 'history' | 'month' | 'bills';
 
 export interface Category {
   id: string;
@@ -63,42 +59,9 @@ export interface AppSettings {
   decimals: 0 | 2;
   numberFormat: 'en-IN' | 'en-US';
   monthlyBudget: number | null;
-  launchIntoQuickEntry: boolean;
-  quickEntryShowPayment: boolean;
-  quickEntryShowTags: boolean;
-  quickEntryShowNote: boolean;
-  defaultCategoryId: string;
   defaultPaymentMethodId: string;
   hapticsEnabled: boolean;
   security: SecuritySettings;
-}
-
-export interface FilterState {
-  searchQuery: string;
-  datePreset: DatePreset;
-  customStart: string; // YYYY-MM-DD
-  customEnd: string;   // YYYY-MM-DD
-  categoryIds: string[];
-  paymentMethodIds: string[];
-  tags: string[];
-  timeOfDay: TimeOfDayFilter;
-  minAmount: string;
-  maxAmount: string;
-  sortBy: SortOption;
-}
-
-export interface DailySummary {
-  todayTotal: number;
-  yesterdayTotal: number;
-  deltaVsYesterday: number;
-  deltaPercent: number | null;
-  avgDaily: number;
-  highestDay: {
-    dateKey: string;
-    label: string;
-    amount: number;
-  } | null;
-  activeDaysCount: number;
 }
 
 export type BudgetStatus = 'none' | 'normal' | 'warning' | 'exceeded';
