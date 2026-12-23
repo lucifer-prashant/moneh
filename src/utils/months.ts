@@ -1,5 +1,6 @@
 import {Category, Expense} from '../types/expense';
 import {toLocalDateKey, toLocalMonthKey} from './formatters';
+import {addDays, DateRange, daysBetween} from './plan';
 
 export function shiftMonth(monthKey: string, by: number): string {
   const [y, m] = monthKey.split('-').map(Number);
@@ -25,16 +26,15 @@ export function billDay(dayOfMonth: number, monthKey: string): number {
   return Math.min(dayOfMonth, daysInMonth(monthKey));
 }
 
-export interface MonthSummary {
+export interface PeriodSummary {
   total: number;
   count: number;
-  /** One entry per day of the month, starting at the 1st. */
+  /** One entry per day of the period. */
   days: Array<{dateKey: string; total: number}>;
   categories: Array<{category: Category | undefined; id: string; total: number}>;
   payments: Array<{id: string; total: number}>;
-  /** Last month's spending up to the same day, or its full total for a past month. */
+  /** The period before, up to the same number of days if this one is still running. */
   previousTotal: number;
-  daysLeft: number;
 }
 
 function sumBy(expenses: Expense[], key: (e: Expense) => string) {
@@ -43,39 +43,36 @@ function sumBy(expenses: Expense[], key: (e: Expense) => string) {
   return [...totals].map(([id, total]) => ({id, total})).sort((a, b) => b.total - a.total);
 }
 
-export function summarizeMonth(
+export function summarize(
   expenses: Expense[],
   categories: Category[],
-  monthKey: string,
+  range: DateRange,
+  previous: DateRange,
   todayKey: string
-): MonthSummary {
-  const isCurrent = todayKey.startsWith(monthKey);
-  const todayDay = Number(todayKey.slice(8));
-  const length = daysInMonth(monthKey);
-  const inMonth = expenses.filter((e) => toLocalMonthKey(e.timestamp) === monthKey);
-  const byDay = new Map(sumBy(inMonth, (e) => toLocalDateKey(e.timestamp)).map((d) => [d.id, d.total]));
-
-  const previousKey = shiftMonth(monthKey, -1);
-  const previousTotal = expenses
-    .filter((e) => {
+): PeriodSummary {
+  const between = (from: string, to: string) =>
+    expenses.filter((e) => {
       const day = toLocalDateKey(e.timestamp);
-      return day.startsWith(previousKey) && (!isCurrent || Number(day.slice(8)) <= todayDay);
-    })
-    .reduce((sum, e) => sum + e.amount, 0);
+      return day >= from && day < to;
+    });
+  const inPeriod = between(range.from, range.to);
+  const byDay = new Map(sumBy(inPeriod, (e) => toLocalDateKey(e.timestamp)).map((d) => [d.id, d.total]));
+  const running = todayKey < range.to;
+  const samePoint = addDays(previous.from, daysBetween(range.from, todayKey) + 1);
+  const previousEnd = running && samePoint < previous.to ? samePoint : previous.to;
 
   return {
-    total: inMonth.reduce((sum, e) => sum + e.amount, 0),
-    count: inMonth.length,
-    days: Array.from({length}, (_, i) => {
-      const dateKey = `${monthKey}-${String(i + 1).padStart(2, '0')}`;
+    total: inPeriod.reduce((sum, e) => sum + e.amount, 0),
+    count: inPeriod.length,
+    days: Array.from({length: daysBetween(range.from, range.to)}, (_, i) => {
+      const dateKey = addDays(range.from, i);
       return {dateKey, total: byDay.get(dateKey) ?? 0};
     }),
-    categories: sumBy(inMonth, (e) => e.categoryId).map((c) => ({
+    categories: sumBy(inPeriod, (e) => e.categoryId).map((c) => ({
       ...c,
       category: categories.find((cat) => cat.id === c.id),
     })),
-    payments: sumBy(inMonth, (e) => e.paymentMethodId),
-    previousTotal,
-    daysLeft: isCurrent ? length - todayDay + 1 : 0,
+    payments: sumBy(inPeriod, (e) => e.paymentMethodId),
+    previousTotal: between(previous.from, previousEnd).reduce((sum, e) => sum + e.amount, 0),
   };
 }

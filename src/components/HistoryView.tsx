@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {Search, SlidersHorizontal, X} from 'lucide-react';
+import {ChevronRight, Search, SlidersHorizontal, X} from 'lucide-react';
 import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
 import {formatCurrency, formatDateFriendly, formatTimeShort, toLocalDateKey} from '../utils/formatters';
 import {daysInMonth, monthLabel} from '../utils/months';
@@ -31,6 +31,8 @@ interface HistoryViewProps {
   paymentMethods: PaymentMethod[];
   tags: string[];
   settings: AppSettings;
+  unsortedCount: number;
+  onSort: () => void;
   filter: HistoryFilter;
   onFilterChange: (filter: HistoryFilter) => void;
   onUpdate: (id: string, patch: Partial<Expense>) => void;
@@ -43,6 +45,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   paymentMethods,
   tags,
   settings,
+  unsortedCount,
+  onSort,
   filter,
   onFilterChange,
   onUpdate,
@@ -157,9 +161,20 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         )}
       </div>
 
+      {unsortedCount > 0 && !narrowed && (
+        <button
+          type="button"
+          onClick={onSort}
+          className="mb-4 flex min-h-[48px] w-full items-center justify-between rounded-xl bg-amber-300 px-4 text-sm font-semibold text-black"
+        >
+          {unsortedCount} {unsortedCount === 1 ? 'payment' : 'payments'} to sort
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      )}
+
       {days.length === 0 && (
         <p className="py-16 text-center text-base text-slate-400">
-          {narrowed ? 'Nothing matches.' : 'No expenses yet. Add your first one from the Add tab.'}
+          {narrowed ? 'Nothing matches.' : 'No expenses yet.'}
         </p>
       )}
 

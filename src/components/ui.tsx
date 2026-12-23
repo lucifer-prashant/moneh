@@ -79,15 +79,11 @@ export const Chip: React.FC<{
 
 export const Toggle: React.FC<{
   label: string;
-  hint?: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
-}> = ({label, hint, checked, onChange}) => (
+}> = ({label, checked, onChange}) => (
   <label className="flex min-h-[52px] items-center justify-between gap-4">
-    <span>
-      <span className="block text-base text-slate-100">{label}</span>
-      {hint && <span className="block text-sm text-slate-500">{hint}</span>}
-    </span>
+    <span className="text-base text-slate-100">{label}</span>
     <input
       type="checkbox"
       checked={checked}

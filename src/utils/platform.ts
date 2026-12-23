@@ -26,10 +26,10 @@ export async function restoreSavedData(): Promise<void> {
   );
 }
 
-export function persist(key: string, value: string): void {
+export async function persist(key: string, value: string): Promise<void> {
   localStorage.setItem(key, value);
   if (isNativeApp) {
-    void Preferences.set({key, value});
+    await Preferences.set({key, value});
   }
 }
 

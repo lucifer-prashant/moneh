@@ -1,7 +1,7 @@
 {
   "name": "slatetap",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "test": "TZ=Asia/Kolkata bun test tests && cd android && ./gradlew testDebugUnitTest",
     "android:build": "vite build && cap sync android && cd android && ./gradlew assembleRelease"
   },
   "dependencies": {

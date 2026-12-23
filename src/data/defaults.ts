@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   decimals: 0,
   numberFormat: 'en-IN',
   monthlyBudget: null,
+  salary: null,
   defaultPaymentMethodId: 'pm_upi',
   hapticsEnabled: true,
   security: {

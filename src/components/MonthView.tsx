@@ -1,8 +1,9 @@
 import React, {useMemo, useState} from 'react';
 import {ChevronLeft, ChevronRight} from 'lucide-react';
-import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
-import {formatCurrency, formatDateFriendly} from '../utils/formatters';
-import {monthLabel, shiftMonth, summarizeMonth} from '../utils/months';
+import {AppSettings, Category, Expense, Income, PaymentMethod} from '../types/expense';
+import {formatCurrency, formatDateFriendly, formatDay} from '../utils/formatters';
+import {monthLabel, summarize} from '../utils/months';
+import {addDays, periodRange, Plan} from '../utils/plan';
 import {CategoryIcon, quietButton} from './ui';
 
 interface MonthViewProps {
@@ -10,9 +11,12 @@ interface MonthViewProps {
   categories: Category[];
   paymentMethods: PaymentMethod[];
   settings: AppSettings;
+  incomes: Income[];
+  plan: Plan | null;
   todayKey: string;
   onOpenHistory: (range: {from: string; to: string; categoryId?: string; paymentMethodId?: string}) => void;
-  onSetBudget: () => void;
+  onOpenPlan: () => void;
+  onSetSalary: () => void;
 }
 
 export const MonthView: React.FC<MonthViewProps> = ({
@@ -20,29 +24,41 @@ export const MonthView: React.FC<MonthViewProps> = ({
   categories,
   paymentMethods,
   settings,
+  incomes,
+  plan,
   todayKey,
   onOpenHistory,
-  onSetBudget,
+  onOpenPlan,
+  onSetSalary,
 }) => {
-  const currentMonth = todayKey.slice(0, 7);
   const [offset, setOffset] = useState(0);
   const [pickedDay, setPickedDay] = useState<string | null>(null);
-  const monthKey = shiftMonth(currentMonth, offset);
   const isCurrent = offset === 0;
 
-  const month = useMemo(
-    () => summarizeMonth(expenses, categories, monthKey, todayKey),
-    [expenses, categories, monthKey, todayKey]
+  const range = useMemo(
+    () => periodRange(offset, settings, incomes, todayKey),
+    [offset, settings, incomes, todayKey]
   );
+  const month = useMemo(
+    () =>
+      summarize(
+        expenses,
+        categories,
+        range,
+        periodRange(offset - 1, settings, incomes, todayKey),
+        todayKey
+      ),
+    [expenses, categories, range, offset, settings, incomes, todayKey]
+  );
+  const lastDay = addDays(range.to, -1);
+  const label = settings.salary
+    ? `${formatDay(range.from)} to ${formatDay(lastDay)}`
+    : monthLabel(range.from.slice(0, 7));
   const money = (n: number) => formatCurrency(n, settings);
   const peak = Math.max(...month.days.map((d) => d.total), 1);
   const picked = month.days.find((d) => d.dateKey === pickedDay);
-  const range = {from: month.days[0].dateKey, to: month.days[month.days.length - 1].dateKey};
-
-  const budget = settings.monthlyBudget;
-  const left = budget ? budget - month.total : 0;
-  const used = budget ? month.total / budget : 0;
-  const barColor = used >= 1 ? 'bg-rose-400' : used >= 0.8 ? 'bg-amber-400' : 'bg-emerald-500';
+  const wholePeriod = {from: range.from, to: lastDay};
+  const used = plan && plan.income > 0 ? Math.min(1, Math.max(0, 1 - plan.left / plan.income)) : 0;
   const change = month.total - month.previousTotal;
 
   const move = (by: number) => {
@@ -61,7 +77,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
         >
           <ChevronLeft className="h-6 w-6" />
         </button>
-        <h1 className="text-lg font-semibold">{monthLabel(monthKey)}</h1>
+        <h1 className="text-lg font-semibold">{label}</h1>
         <button
           type="button"
           aria-label="Next month"
@@ -82,48 +98,42 @@ export const MonthView: React.FC<MonthViewProps> = ({
             {change === 0
               ? 'Same as '
               : `${money(Math.abs(change))} ${change < 0 ? 'less' : 'more'} than `}
-            {isCurrent ? 'at this point last month' : monthLabel(shiftMonth(monthKey, -1))}
+            {isCurrent ? 'at this point last month' : 'the month before'}
           </p>
         )}
       </section>
 
-      {budget ? (
-        <section className="mt-6">
-          <div
+      {isCurrent && plan && (
+        <button type="button" onClick={onOpenPlan} className="mt-6 block w-full text-left">
+          <span
             role="img"
-            aria-label={`${Math.round(used * 100)}% of the ${money(budget)} budget used`}
-            className="h-3 overflow-hidden rounded-full bg-[#1A2029]"
+            aria-label={`${Math.round(used * 100)}% of your money is spent or set aside`}
+            className="block h-3 overflow-hidden rounded-full bg-[#1A2029]"
           >
-            <div
-              className={`h-full rounded-full ${barColor}`}
-              style={{width: `${Math.min(used, 1) * 100}%`}}
+            <span
+              className={`block h-full rounded-full ${plan.left < 0 ? 'bg-rose-400' : 'bg-emerald-500'}`}
+              style={{width: `${used * 100}%`}}
             />
-          </div>
-          <div className="mt-2 flex justify-between text-sm text-slate-400">
-            <span className={left < 0 ? 'text-rose-300' : ''}>
-              {money(Math.abs(left))} {left < 0 ? 'over budget' : 'left'}
+          </span>
+          <span className="mt-2 flex justify-between text-sm text-slate-400">
+            <span className={plan.left < 0 ? 'text-rose-300' : ''}>
+              {money(Math.abs(plan.left))} {plan.left < 0 ? 'over' : `left until ${formatDay(plan.until)}`}
             </span>
-            {isCurrent && left > 0 ? (
-              <span>
-                {money(Math.floor(left / month.daysLeft))} a day for {month.daysLeft}{' '}
-                {month.daysLeft === 1 ? 'day' : 'days'}
-              </span>
-            ) : (
-              <span>of {money(budget)}</span>
-            )}
-          </div>
-        </section>
-      ) : (
+            {plan.billsTotal > 0 && <span>{money(plan.billsTotal)} kept for bills</span>}
+          </span>
+        </button>
+      )}
+      {isCurrent && !plan && (
         <div className="mt-5 text-center">
-          <button type="button" onClick={onSetBudget} className={quietButton}>
-            Set a monthly budget
+          <button type="button" onClick={onSetSalary} className={quietButton}>
+            Set your salary
           </button>
         </div>
       )}
 
       {month.count === 0 ? (
         <p className="py-14 text-center text-base text-slate-400">
-          Nothing spent in {monthLabel(monthKey)}.
+          Nothing spent.
         </p>
       ) : (
         <>
@@ -161,9 +171,8 @@ export const MonthView: React.FC<MonthViewProps> = ({
               ))}
             </div>
             <div className="num mt-1 flex justify-between text-xs text-slate-500">
-              <span>1</span>
-              <span>{Math.ceil(month.days.length / 2)}</span>
-              <span>{month.days.length}</span>
+              <span>{formatDay(range.from)}</span>
+              <span>{formatDay(lastDay)}</span>
             </div>
           </section>
 
@@ -177,7 +186,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                   <li key={id}>
                     <button
                       type="button"
-                      onClick={() => onOpenHistory({...range, categoryId: id})}
+                      onClick={() => onOpenHistory({...wholePeriod, categoryId: id})}
                       className="flex min-h-[64px] w-full items-center gap-3 text-left"
                     >
                       <CategoryIcon category={category} />
@@ -225,7 +234,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                 <li key={id}>
                   <button
                     type="button"
-                    onClick={() => onOpenHistory({...range, paymentMethodId: id})}
+                    onClick={() => onOpenHistory({...wholePeriod, paymentMethodId: id})}
                     className="flex min-h-[48px] w-full items-center justify-between text-base text-slate-300"
                   >
                     <span>{paymentMethods.find((p) => p.id === id)?.name ?? 'Unknown'}</span>

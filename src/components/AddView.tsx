@@ -1,7 +1,7 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {Check, Delete, Pencil, Settings} from 'lucide-react';
+import React, {useCallback, useEffect, useState} from 'react';
+import {Check, ChevronRight, Delete, Pencil, Settings} from 'lucide-react';
 import {ThresholdNotice} from '../hooks/useExpenseStore';
-import {AppSettings, BudgetSummary, Category, Expense, PaymentMethod} from '../types/expense';
+import {AppSettings, Category, PaymentMethod} from '../types/expense';
 import {
   formatCurrency,
   formatDateFriendly,
@@ -9,17 +9,19 @@ import {
   toDatetimeLocalInput,
   toLocalDateKey,
 } from '../utils/formatters';
+import {Plan} from '../utils/plan';
 import {DynamicIcon} from './IconPicker';
 import {Chip, Field, fieldClass, primaryButton, Sheet, TagPicker} from './ui';
 
 interface AddViewProps {
-  expenses: Expense[];
   categories: Category[];
   paymentMethods: PaymentMethod[];
   tags: string[];
   settings: AppSettings;
-  budgets: BudgetSummary;
-  todayKey: string;
+  plan: Plan | null;
+  spentToday: number;
+  /** At most one thing that needs attention, such as payments to sort. */
+  notice: {text: string; onClick: () => void} | null;
   /** True when a PIN is set and not entered yet, so past spending must stay hidden. */
   historyLocked: boolean;
   onSave: (input: {
@@ -32,6 +34,7 @@ interface AddViewProps {
   }) => {crossedAlerts: ThresholdNotice[]};
   onUndo: () => void;
   onOpenToday: () => void;
+  onOpenPlan: () => void;
   onOpenSettings: () => void;
 }
 
@@ -54,17 +57,18 @@ function formatTyped(typed: string, settings: AppSettings): string {
 }
 
 export const AddView: React.FC<AddViewProps> = ({
-  expenses,
   categories,
   paymentMethods,
   tags,
   settings,
-  budgets,
-  todayKey,
+  plan,
+  spentToday,
+  notice,
   historyLocked,
   onSave,
   onUndo,
   onOpenToday,
+  onOpenPlan,
   onOpenSettings,
 }) => {
   const [typed, setTyped] = useState('0');
@@ -126,15 +130,6 @@ export const AddView: React.FC<AddViewProps> = ({
     setCustomTime(null);
   };
 
-  const spentToday = useMemo(
-    () =>
-      expenses
-        .filter((e) => toLocalDateKey(e.timestamp) === todayKey)
-        .reduce((sum, e) => sum + e.amount, 0),
-    [expenses, todayKey]
-  );
-  const left = budgets.overallLimit ? budgets.overallLimit - budgets.overallSpent : null;
-
   const when = customTime
     ? `${formatDateFriendly(toLocalDateKey(customTime))}, ${formatTimeShort(customTime)}`
     : 'Now';
@@ -162,7 +157,18 @@ export const AddView: React.FC<AddViewProps> = ({
         </button>
       </div>
 
-      <div className="flex min-h-[116px] flex-1 flex-col items-center justify-center">
+      {notice && (
+        <button
+          type="button"
+          onClick={notice.onClick}
+          className="mt-2 flex min-h-[44px] items-center justify-between rounded-xl bg-amber-300 px-4 text-sm font-semibold text-black"
+        >
+          {notice.text}
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      )}
+
+      <div className="flex min-h-[108px] flex-1 flex-col items-center justify-center">
         <div
           className={`num flex items-baseline gap-1 font-semibold leading-none ${
             typed.length > 7 ? 'text-5xl' : 'text-7xl'
@@ -181,7 +187,7 @@ export const AddView: React.FC<AddViewProps> = ({
           )}
         </div>
 
-        <div className="mt-2 flex min-h-[40px] items-center text-sm" role="status">
+        <div className="flex min-h-[40px] items-center text-sm" role="status">
           {needsAmount ? (
             <span className="text-amber-300">Type an amount first</span>
           ) : saved ? (
@@ -201,16 +207,24 @@ export const AddView: React.FC<AddViewProps> = ({
             </span>
           ) : (
             !historyLocked && (
-              <button type="button" onClick={onOpenToday} className="min-h-[40px] text-slate-400">
-                <span className="num text-slate-100">{formatCurrency(spentToday, settings)}</span>{' '}
-                today
-                {left !== null && (
+              <button
+                type="button"
+                onClick={plan ? onOpenPlan : onOpenToday}
+                className="min-h-[40px] text-slate-400"
+              >
+                {plan ? (
                   <>
-                    <span className="mx-2 text-slate-600">|</span>
-                    <span className={`num ${left < 0 ? 'text-rose-300' : 'text-slate-100'}`}>
-                      {formatCurrency(Math.abs(left), settings)}
+                    <span
+                      className={`num text-base font-semibold ${plan.safeToday < 0 ? 'text-rose-300' : 'text-emerald-300'}`}
+                    >
+                      {formatCurrency(Math.floor(Math.abs(plan.safeToday)), settings)}
                     </span>{' '}
-                    {left < 0 ? 'over budget' : 'left this month'}
+                    {plan.safeToday < 0 ? 'over for today' : 'safe to spend today'}
+                  </>
+                ) : (
+                  <>
+                    <span className="num text-slate-100">{formatCurrency(spentToday, settings)}</span>{' '}
+                    today
                   </>
                 )}
               </button>
@@ -249,8 +263,7 @@ export const AddView: React.FC<AddViewProps> = ({
         ))}
       </div>
 
-      <p className="mt-1 mb-1.5 text-center text-xs text-slate-500">Tap a category to save</p>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="mt-2 grid grid-cols-3 gap-2">
         {categories.map((c) => (
           <button
             key={c.id}

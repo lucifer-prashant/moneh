@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   createSampleExpenses,
   DEFAULT_CATEGORIES,
@@ -6,8 +6,27 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_TAGS,
 } from '../data/defaults';
-import {AppSettings, Category, Expense, PaymentMethod, RecurringRule} from '../types/expense';
+import {
+  AppSettings,
+  Category,
+  Expense,
+  Income,
+  Payee,
+  PaymentMethod,
+  RecurringRule,
+  UnsortedPayment,
+} from '../types/expense';
 import {computeBudgets} from '../utils/analytics';
+import {
+  applyCaptures,
+  CaptureOp,
+  CaptureState,
+  fileUnsorted,
+  isCaptured,
+  markSettled,
+  rememberPayee,
+  unfile,
+} from '../utils/capture';
 import {toLocalDateKey, toLocalMonthKey} from '../utils/formatters';
 import {billDay} from '../utils/months';
 import {persist} from '../utils/platform';
@@ -19,6 +38,9 @@ const KEYS = {
   tags: 'slatetap_v1_tags',
   recurring: 'slatetap_v1_recurring',
   settings: 'slatetap_v1_settings',
+  payees: 'slatetap_v1_payees',
+  unsorted: 'slatetap_v1_unsorted',
+  incomes: 'slatetap_v1_incomes',
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -41,6 +63,8 @@ export interface UndoState {
   type: 'added' | 'deleted';
   expense: Expense;
   label: string;
+  /** What was remembered before a payment was sorted, so that undo forgets the wrong choice. */
+  payees?: Payee[];
 }
 
 export function useExpenseStore() {
@@ -63,6 +87,14 @@ export function useExpenseStore() {
   const [recurringRules, setRecurringRules] = useState<RecurringRule[]>(() =>
     readJson<RecurringRule[]>(KEYS.recurring, [])
   );
+
+  const [payees, setPayees] = useState<Payee[]>(() => readJson<Payee[]>(KEYS.payees, []));
+
+  const [unsorted, setUnsorted] = useState<UnsortedPayment[]>(() =>
+    readJson<UnsortedPayment[]>(KEYS.unsorted, [])
+  );
+
+  const [incomes, setIncomes] = useState<Income[]>(() => readJson<Income[]>(KEYS.incomes, []));
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     const saved = readJson<Partial<AppSettings>>(KEYS.settings, {});
@@ -97,28 +129,40 @@ export function useExpenseStore() {
 
   // Sync changes to localStorage
   useEffect(() => {
-    persist(KEYS.expenses, JSON.stringify(expenses));
+    void persist(KEYS.expenses, JSON.stringify(expenses));
   }, [expenses]);
 
   useEffect(() => {
-    persist(KEYS.categories, JSON.stringify(categories));
+    void persist(KEYS.categories, JSON.stringify(categories));
   }, [categories]);
 
   useEffect(() => {
-    persist(KEYS.paymentMethods, JSON.stringify(paymentMethods));
+    void persist(KEYS.paymentMethods, JSON.stringify(paymentMethods));
   }, [paymentMethods]);
 
   useEffect(() => {
-    persist(KEYS.tags, JSON.stringify(tags));
+    void persist(KEYS.tags, JSON.stringify(tags));
   }, [tags]);
 
   useEffect(() => {
-    persist(KEYS.recurring, JSON.stringify(recurringRules));
+    void persist(KEYS.recurring, JSON.stringify(recurringRules));
   }, [recurringRules]);
 
   useEffect(() => {
-    persist(KEYS.settings, JSON.stringify(settings));
+    void persist(KEYS.settings, JSON.stringify(settings));
   }, [settings]);
+
+  useEffect(() => {
+    void persist(KEYS.payees, JSON.stringify(payees));
+  }, [payees]);
+
+  useEffect(() => {
+    void persist(KEYS.unsorted, JSON.stringify(unsorted));
+  }, [unsorted]);
+
+  useEffect(() => {
+    void persist(KEYS.incomes, JSON.stringify(incomes));
+  }, [incomes]);
 
   // Auto-log recurring rules that have autoLog === true when due this month
   useEffect(() => {
@@ -131,7 +175,7 @@ export function useExpenseStore() {
         r.active &&
         r.autoLog &&
         billDay(r.dayOfMonth, currentMonthKey) <= todayDay &&
-        r.lastProcessedMonth !== currentMonthKey
+        (r.lastProcessedMonth ?? '') < currentMonthKey
     );
 
     if (toAutoLog.length === 0) return;
@@ -177,9 +221,75 @@ export function useExpenseStore() {
         r.active &&
         !r.autoLog &&
         billDay(r.dayOfMonth, currentMonthKey) <= todayDay &&
-        r.lastProcessedMonth !== currentMonthKey
+        (r.lastProcessedMonth ?? '') < currentMonthKey
     );
   }, [recurringRules, todayKey]);
+
+  const latest = useRef({expenses, unsorted, payees, rules: recurringRules, categories, paymentMethods});
+  latest.current = {expenses, unsorted, payees, rules: recurringRules, categories, paymentMethods};
+
+  const setCaptureState = useCallback((next: CaptureState) => {
+    latest.current = {...latest.current, ...next};
+    setExpenses(next.expenses);
+    setUnsorted(next.unsorted);
+    setPayees(next.payees);
+    setRecurringRules(next.rules);
+  }, []);
+
+  /** Takes in what Android captured. Resolves once it is safely stored. */
+  const takeCaptures = useCallback(
+    async (ops: CaptureOp[]) => {
+      const next = applyCaptures(latest.current, ops, {...latest.current, now: new Date()});
+      setCaptureState(next);
+      await Promise.all([
+        persist(KEYS.expenses, JSON.stringify(next.expenses)),
+        persist(KEYS.unsorted, JSON.stringify(next.unsorted)),
+        persist(KEYS.payees, JSON.stringify(next.payees)),
+        persist(KEYS.recurring, JSON.stringify(next.rules)),
+      ]);
+    },
+    [setCaptureState]
+  );
+
+  const sortPayment = useCallback(
+    (id: string, choice: {categoryId: string; amount?: number; name?: string; remember: boolean}) => {
+      const next = fileUnsorted(latest.current, id, choice, {...latest.current, now: new Date()});
+      const payeesBefore = latest.current.payees;
+      const expense = next.expenses.find((e) => e.id === `cap_${id}`);
+      if (!expense) return;
+      setCaptureState(next);
+      const name = categories.find((c) => c.id === choice.categoryId)?.name ?? 'Expense';
+      setUndoState({
+        type: 'added',
+        expense,
+        label: `${settings.currencySymbol}${expense.amount} · ${name}`,
+        payees: payeesBefore,
+      });
+    },
+    [setCaptureState, categories, settings.currencySymbol]
+  );
+
+  const dismissPayment = useCallback((id: string) => {
+    setUnsorted((prev) => prev.filter((u) => u.id !== id));
+  }, []);
+
+  const savePayee = useCallback((payee: Payee) => {
+    setPayees((prev) => prev.map((p) => (p.key === payee.key ? payee : p)));
+  }, []);
+
+  const forgetPayee = useCallback((key: string) => {
+    setPayees((prev) => prev.filter((p) => p.key !== key));
+  }, []);
+
+  const addIncome = useCallback((kind: Income['kind'], amount: number) => {
+    const now = new Date();
+    // Salary covers everything spent on the day it lands. An opening amount counts from now.
+    if (kind === 'salary') now.setHours(0, 0, 0, 0);
+    setIncomes((prev) => [
+      ...prev.filter((i) => kind === 'salary' || i.kind !== 'opening'),
+      {id: `inc_${Date.now()}`, kind, amount, timestamp: now.toISOString()},
+    ]);
+  }, []);
 
   const addExpense = useCallback(
     (input: {
@@ -259,6 +369,20 @@ export function useExpenseStore() {
   );
 
   const updateExpense = useCallback((id: string, patch: Partial<Expense>) => {
+    const before = latest.current.expenses.find((e) => e.id === id);
+    // Correcting a captured payment teaches the app for next time.
+    if (before?.payeeKey) {
+      const after = {...before, ...patch};
+      if (after.categoryId !== before.categoryId || after.note !== before.note) {
+        setPayees((prev) =>
+          rememberPayee(prev, before.payeeKey ?? '', {
+            name: after.note,
+            categoryId: after.categoryId,
+            amount: after.amount,
+          })
+        );
+      }
+    }
     setExpenses((prev) =>
       prev.map((e) =>
         e.id === id ? {...e, ...patch, updatedAt: new Date().toISOString()} : e
@@ -282,7 +406,10 @@ export function useExpenseStore() {
 
   const performUndo = useCallback(() => {
     if (!undoState) return;
-    if (undoState.type === 'added') {
+    if (undoState.type === 'added' && isCaptured(undoState.expense)) {
+      const payees = undoState.payees ?? latest.current.payees;
+      setCaptureState(unfile({...latest.current, payees}, undoState.expense));
+    } else if (undoState.type === 'added') {
       setExpenses((prev) => prev.filter((e) => e.id !== undoState.expense.id));
       const {recurringRuleId} = undoState.expense;
       if (recurringRuleId) {
@@ -294,7 +421,7 @@ export function useExpenseStore() {
       setExpenses((prev) => [undoState.expense, ...prev]);
     }
     setUndoState(null);
-  }, [undoState]);
+  }, [undoState, setCaptureState]);
 
   const dismissUndo = useCallback(() => setUndoState(null), []);
 
@@ -364,10 +491,9 @@ export function useExpenseStore() {
   }, []);
 
   const markRecurringPaid = useCallback(
-    (rule: RecurringRule) => {
-      const currentMonthKey = toLocalMonthKey(new Date());
+    (rule: RecurringRule, amount: number) => {
       addExpense({
-        amount: rule.amount,
+        amount,
         categoryId: rule.categoryId,
         paymentMethodId: rule.paymentMethodId,
         timestamp: new Date().toISOString(),
@@ -375,11 +501,7 @@ export function useExpenseStore() {
         note: rule.title,
         recurringRuleId: rule.id,
       });
-      setRecurringRules((prev) =>
-        prev.map((r) =>
-          r.id === rule.id ? {...r, lastProcessedMonth: currentMonthKey} : r
-        )
-      );
+      setRecurringRules((prev) => markSettled(prev, rule.id, toLocalDateKey(new Date())));
     },
     [addExpense]
   );
@@ -422,6 +544,9 @@ export function useExpenseStore() {
         paymentMethods,
         tags,
         recurringRules,
+        payees,
+        unsorted,
+        incomes,
         settings: {
           ...settings,
           security: DEFAULT_SETTINGS.security,
@@ -430,7 +555,7 @@ export function useExpenseStore() {
       null,
       2
     );
-  }, [expenses, categories, paymentMethods, tags, recurringRules, settings]);
+  }, [expenses, categories, paymentMethods, tags, recurringRules, payees, unsorted, incomes, settings]);
 
   const importFullBackup = useCallback((rawJson: string): {ok: boolean; message: string} => {
     try {
@@ -449,6 +574,9 @@ export function useExpenseStore() {
           security: prev.security,
         }));
       }
+      if (Array.isArray(parsed.payees)) setPayees(parsed.payees);
+      if (Array.isArray(parsed.unsorted)) setUnsorted(parsed.unsorted);
+      if (Array.isArray(parsed.incomes)) setIncomes(parsed.incomes);
       setExpenses(parsed.expenses);
       setUndoState(null);
       return {
@@ -485,6 +613,15 @@ export function useExpenseStore() {
     setIsUnlocked,
     undoState,
     todayKey,
+    payees,
+    unsorted,
+    incomes,
+    takeCaptures,
+    sortPayment,
+    dismissPayment,
+    savePayee,
+    forgetPayee,
+    addIncome,
     addExpense,
     updateExpense,
     deleteExpense,

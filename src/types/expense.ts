@@ -27,6 +27,8 @@ export interface Expense {
   tags: string[];
   note: string;
   recurringRuleId?: string;
+  /** Set on payments read from the bank's emails. */
+  payeeKey?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -41,6 +43,48 @@ export interface RecurringRule {
   autoLog: boolean;
   active: boolean;
   lastProcessedMonth?: string; // YYYY-MM
+  /** The amount changes every time, so "amount" is only a first guess. */
+  varies?: boolean;
+  payeeKey?: string;
+}
+
+/** Someone you pay, and what it is usually for. */
+export interface Payee {
+  key: string;
+  name: string;
+  categoryId: string;
+  /** Always ask, even though the category is known. */
+  ask: boolean;
+  /** The largest amount filed so far. */
+  max: number;
+}
+
+/** A payment read from an email that still needs a category. */
+export interface UnsortedPayment {
+  id: string;
+  /** Null when the notification was cut off before the amount. */
+  amount: number | null;
+  payee: string;
+  key: string;
+  card: boolean;
+  timestamp: string;
+}
+
+/** The start of a spending period: a salary, or the money in hand when you set this up. */
+export interface Income {
+  id: string;
+  kind: 'salary' | 'opening';
+  timestamp: string;
+  amount: number;
+}
+
+export type Payday = 'second-last-working-day' | 'last-working-day' | number;
+
+export interface Salary {
+  amount: number;
+  payday: Payday;
+  /** Kept aside from each salary before working out what is safe to spend. */
+  savings: number;
 }
 
 export interface SecuritySettings {
@@ -59,6 +103,7 @@ export interface AppSettings {
   decimals: 0 | 2;
   numberFormat: 'en-IN' | 'en-US';
   monthlyBudget: number | null;
+  salary: Salary | null;
   defaultPaymentMethodId: string;
   hapticsEnabled: boolean;
   security: SecuritySettings;

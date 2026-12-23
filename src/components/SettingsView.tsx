@@ -1,22 +1,26 @@
 import React, {useRef, useState} from 'react';
 import {ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Plus, X} from 'lucide-react';
 import {CATEGORY_COLOR_SWATCHES} from '../data/defaults';
-import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
+import {AppSettings, Category, Expense, Payee, PaymentMethod} from '../types/expense';
 import {useBackHandler} from '../utils/backStack';
 import {
   createRandomSalt,
   exportExpensesToCsv,
+  formatCurrency,
   formatDateFriendly,
   hashPin,
   isWebAuthnSupported,
   registerBiometricCredential,
   toLocalDateKey,
 } from '../utils/formatters';
+import {LAST_BACKUP_KEY} from '../utils/autoBackup';
 import {isNativeApp, persist, saveTextFile} from '../utils/platform';
+import {NativeStatus, SlateTap} from '../utils/native';
+import {CaptureSettings} from './CaptureSettings';
 import {CATEGORY_ICON_OPTIONS, DynamicIcon} from './IconPicker';
+import {PayeeSheet} from './PayeeSheet';
 import {CategoryIcon, Chip, Field, fieldClass, primaryButton, quietButton, Sheet, Toggle} from './ui';
 
-const LAST_BACKUP_KEY = 'slatetap_v1_last_backup';
 
 const CURRENCIES = [
   {symbol: '₹', format: 'en-IN' as const},
@@ -40,6 +44,12 @@ interface SettingsViewProps {
   onRemoveTag: (tag: string) => void;
   onExportBackup: () => string;
   onImportBackup: (raw: string) => {ok: boolean; message: string};
+  payees: Payee[];
+  native: NativeStatus | null;
+  onNativeChange: () => void;
+  onSavePayee: (payee: Payee) => void;
+  onForgetPayee: (key: string) => void;
+  onOpenSalary: () => void;
   onLoadSampleData: () => void;
   onClearAllExpenses: () => void;
   onClose: () => void;
@@ -62,6 +72,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [newTag, setNewTag] = useState('');
   const [pin, setPin] = useState('');
   const [pendingImport, setPendingImport] = useState<string | null>(null);
+  const [editingPayee, setEditingPayee] = useState<Payee | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [lastBackup, setLastBackup] = useState(() => localStorage.getItem(LAST_BACKUP_KEY));
 
@@ -116,21 +127,51 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       </div>
 
       <section className="pb-6 pt-2">
-        <Field label={`Monthly budget (${settings.currencySymbol})`}>
-          <input
-            type="number"
-            inputMode="numeric"
-            min="0"
-            placeholder="No budget"
-            value={settings.monthlyBudget ?? ''}
-            onChange={(e) => {
-              const value = parseFloat(e.target.value);
-              onUpdateSettings({monthlyBudget: value > 0 ? value : null});
-            }}
-            className={`${fieldClass} num text-2xl font-semibold`}
-          />
-        </Field>
+        <button
+          type="button"
+          onClick={props.onOpenSalary}
+          className="flex min-h-[64px] w-full items-center justify-between rounded-xl bg-[#14181F] px-4 text-left"
+        >
+          <span className="text-base">Salary</span>
+          <span className="flex items-center gap-2 text-slate-300">
+            <span className="num text-lg font-semibold">
+              {settings.salary ? formatCurrency(settings.salary.amount, settings) : 'Not set'}
+            </span>
+            <ChevronRight className="h-4 w-4" />
+          </span>
+        </button>
       </section>
+
+      {props.native && (
+        <Section title="HDFC payments">
+          <CaptureSettings native={props.native} onChange={props.onNativeChange} />
+        </Section>
+      )}
+
+      {props.payees.length > 0 && (
+        <Section title="People and shops">
+          <ul>
+            {[...props.payees]
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map((p) => {
+                const category = categories.find((c) => c.id === p.categoryId);
+                return (
+                  <li key={p.key}>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPayee(p)}
+                      className="flex min-h-[56px] w-full items-center gap-3 text-left"
+                    >
+                      <CategoryIcon category={category} />
+                      <span className="min-w-0 flex-1 truncate text-base">{p.name}</span>
+                      <span className="text-sm text-slate-400">{p.ask ? 'Ask' : category?.name}</span>
+                    </button>
+                  </li>
+                );
+              })}
+          </ul>
+        </Section>
+      )}
 
       <Section title="Categories">
         <ul>
@@ -185,7 +226,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       </Section>
 
       <Section title="Ways you pay">
-        <p className="mb-3 text-sm text-slate-400">Tap one to start with it every time.</p>
         <ul>
           {[...paymentMethods]
             .sort((a, b) => a.order - b.order)
@@ -299,14 +339,10 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             {security.pinEnabled ? 'Change' : 'Turn on'}
           </button>
         </form>
-        <p className="mt-2 text-sm text-slate-500">
-          There is no way to recover a forgotten PIN, so keep a backup.
-        </p>
         {security.pinEnabled && (
           <div className="mt-3">
             <Toggle
               label="Add expenses without the PIN"
-              hint="Past spending stays hidden"
               checked={security.allowQuickEntryBypass}
               onChange={(allowQuickEntryBypass) => props.onUpdateSecurity({allowQuickEntryBypass})}
             />
@@ -367,8 +403,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
       <Section title="Backup">
         <p className="mb-3 text-sm text-slate-400">
-          Your expenses are only on this phone. Save a copy to Drive or send it to yourself now and
-          then. {lastBackup ? `Last backup: ${formatDateFriendly(lastBackup)}.` : 'No backup yet.'}
+          {lastBackup ? `Last backup: ${formatDateFriendly(lastBackup)}` : 'No backup yet'}
+          {isNativeApp && lastBackup && ', in Documents/SlateTap'}
         </p>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={backUp} className={quietButton}>
@@ -411,12 +447,13 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         />
       </Section>
 
-      <Section title="Open with the side button">
-        <p className="text-sm leading-relaxed text-slate-400">
-          On a Galaxy phone, go to Settings, Advanced features, Side button. Under Double press,
-          choose Open app and pick SlateTap.
-        </p>
-      </Section>
+      {isNativeApp && (
+        <Section title="Home screen">
+          <button type="button" onClick={() => void SlateTap.addWidget()} className={quietButton}>
+            Add widget
+          </button>
+        </Section>
+      )}
 
       {expenses.length > 0 && (
         <button
@@ -473,6 +510,22 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             Delete all
           </button>
         </Sheet>
+      )}
+
+      {editingPayee && (
+        <PayeeSheet
+          payee={editingPayee}
+          categories={categories}
+          onSave={(payee) => {
+            props.onSavePayee(payee);
+            setEditingPayee(null);
+          }}
+          onForget={() => {
+            props.onForgetPayee(editingPayee.key);
+            setEditingPayee(null);
+          }}
+          onClose={() => setEditingPayee(null)}
+        />
       )}
 
       {editing && (

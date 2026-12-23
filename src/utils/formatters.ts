@@ -57,6 +57,12 @@ export function formatDateFriendly(dateKey: string): string {
   return dt.toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
 }
 
+/** "30 Dec" */
+export function formatDay(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-IN', {day: 'numeric', month: 'short'});
+}
+
 export function exportExpensesToCsv(
   expenses: Expense[],
   categories: Category[],

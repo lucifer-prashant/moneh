@@ -4,4 +4,7 @@
     <string name="title_activity_main">SlateTap</string>
     <string name="package_name">com.slatetap.app</string>
     <string name="custom_url_scheme">com.slatetap.app</string>
+    <string name="listener_name">SlateTap payment capture</string>
+    <string name="widget_name">Safe to spend</string>
+    <string name="widget_add">Add expense</string>
 </resources>
