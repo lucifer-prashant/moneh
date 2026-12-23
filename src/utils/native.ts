@@ -1,7 +1,8 @@
 import {PluginListenerHandle, registerPlugin} from '@capacitor/core';
-import {AppSettings, Category, Expense, Payee, RecurringRule} from '../types/expense';
+import {AppSettings, Category, Expense, Income, Payee, RecurringRule} from '../types/expense';
 import {CaptureOp} from './capture';
 import {formatCurrency} from './formatters';
+import {categoryPace} from './headsUp';
 import {addDays, Plan, upcomingBills} from './plan';
 
 export interface NativeStatus {
@@ -11,6 +12,10 @@ export interface NativeStatus {
   needsSignIn: boolean;
   /** Bank emails that did not match any known wording. */
   unreadable: number;
+  /** Reading the months before Gmail was connected: "" if not asked for yet. */
+  backfill: '' | 'running' | 'done';
+  backfillRead: number;
+  backfillTotal: number;
   error: string;
   checked: number;
 }
@@ -28,6 +33,7 @@ export const SlateTap = registerPlugin<{
   connectGmail(): Promise<void>;
   disconnectGmail(): Promise<{revoked: boolean}>;
   checkMail(): Promise<void>;
+  backfill(): Promise<void>;
   mailLog(): Promise<{emails: ReadEmail[]}>;
   askForNotifications(): Promise<void>;
   addWidget(): Promise<{asked: boolean}>;
@@ -47,6 +53,7 @@ export function makeSnapshot({
   expenses,
   rules,
   settings,
+  incomes,
   plan,
   todayKey,
 }: {
@@ -55,6 +62,7 @@ export function makeSnapshot({
   expenses: Expense[];
   rules: RecurringRule[];
   settings: AppSettings;
+  incomes: Income[];
   plan: Plan | null;
   todayKey: string;
 }) {
@@ -62,15 +70,18 @@ export function makeSnapshot({
   for (const e of expenses) uses.set(e.categoryId, (uses.get(e.categoryId) ?? 0) + 1);
   const locked = settings.security.pinEnabled;
 
-  const reminders = upcomingBills(rules, expenses, todayKey, addDays(todayKey, REMIND_DAYS_AHEAD)).map(
-    ({rule, dueDate, amount}) => ({
-      id: `bill_${rule.id}_${dueDate}`,
-      date: addDays(dueDate, -1),
-      title: `${rule.title} is due tomorrow`,
-      text: `${rule.varies ? 'About ' : ''}${formatCurrency(amount, settings)}`,
-      open: 'bills',
-    })
-  );
+  const reminders = upcomingBills(
+    rules,
+    expenses,
+    todayKey,
+    addDays(todayKey, REMIND_DAYS_AHEAD),
+  ).map(({rule, dueDate, amount}) => ({
+    id: `bill_${rule.id}_${dueDate}`,
+    date: addDays(dueDate, -1),
+    title: `${rule.title} is due tomorrow`,
+    text: `${rule.varies ? 'About ' : ''}${formatCurrency(amount, settings)}`,
+    open: 'bills',
+  }));
   if (settings.salary && plan) {
     reminders.push({
       id: `payday_${plan.until}`,
@@ -90,9 +101,30 @@ export function makeSnapshot({
       .sort((a, b) => (uses.get(b.id) ?? 0) - (uses.get(a.id) ?? 0) || a.order - b.order)
       .map(({id, name}) => ({id, name})),
     payees: Object.fromEntries(
-      payees.map(({key, name, categoryId, ask, max}) => [key, {name, categoryId, ask, max}])
+      payees.map(({key, name, categoryId, ask, max}) => [key, {name, categoryId, ask, max}]),
     ),
-    plan: plan && {left: plan.left, spentToday: plan.spentToday, asOf: todayKey, payday: plan.until},
+    plan: plan && {
+      left: plan.left,
+      spentToday: plan.spentToday,
+      asOf: todayKey,
+      payday: plan.until,
+      since: new Date(plan.since).getTime(),
+    },
     reminders,
+    headsUps:
+      settings.headsUps === false
+        ? null
+        : {
+            categories: Object.fromEntries(
+              categoryPace(expenses, categories, settings, incomes, todayKey).map(
+                ({category, spent, count, last}) => [category.id, {spent, count, last}],
+              ),
+            ),
+            bills: Object.fromEntries(
+              rules
+                .filter((r) => r.active && r.payeeKey && !r.varies)
+                .map((r) => [r.payeeKey, {title: r.title, amount: r.amount}]),
+            ),
+          },
   };
 }

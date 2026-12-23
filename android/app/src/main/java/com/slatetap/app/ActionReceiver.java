@@ -35,6 +35,7 @@ public class ActionReceiver extends BroadcastReceiver {
                         .put("key", intent.getStringExtra(EXTRA_KEY))
                         .put("amount", intent.getDoubleExtra(EXTRA_AMOUNT, 0))
                 );
+                HeadsUp.category(context, intent.getStringExtra(EXTRA_CATEGORY), intent.getDoubleExtra(EXTRA_AMOUNT, 0));
             }
         } catch (JSONException e) {
             Log.w("SlateTap", "Could not store the choice", e);

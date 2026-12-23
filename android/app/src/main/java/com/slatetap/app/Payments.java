@@ -17,8 +17,12 @@ final class Payments {
 
     private Payments() {}
 
-    /** Returns a short note on what was done with the email, for the list of emails read. */
-    static String handle(Context context, String text, String messageId, long at) throws JSONException {
+    /**
+     * Returns a short note on what was done with the email, for the list of emails read.
+     *
+     * @param old from the months before Gmail was connected, so it is filed without notifications
+     */
+    static String handle(Context context, String text, String messageId, long at, boolean old) throws JSONException {
         PaymentParser.Result r = PaymentParser.parse(text);
         if (r == null) return PaymentParser.looksUnfamiliar(text) ? UNREADABLE : "Not a payment";
         String id = r.reference.isEmpty() ? messageId : r.reference;
@@ -26,6 +30,7 @@ final class Payments {
 
         JSONObject op = new JSONObject();
         op.put("id", id);
+        if (old) op.put("old", true);
         op.put("payee", r.payee);
         op.put("key", PaymentParser.payeeKey(r.payee, r.vpa));
         op.put("card", r.card);
@@ -38,7 +43,9 @@ final class Payments {
             op.put("day", r.date != null ? r.date[2] : Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).getDayOfMonth());
             CaptureStore.append(context, op);
             CaptureStore.markSeen(context, id);
+            if (old) return "Autopay added to Bills";
             Notifier.autopayAdded(context, id, r.payee, r.amount);
+            HeadsUp.bill(context, op.getString("key"), r.amount);
             return "Autopay added to Bills";
         }
 
@@ -48,8 +55,14 @@ final class Payments {
         if (categoryId != null) op.put("categoryId", categoryId);
         CaptureStore.append(context, op);
         CaptureStore.markSeen(context, id);
-        if (categoryId != null) Notifier.saved(context, op, categoryId);
-        else Notifier.ask(context, op);
+        if (!old) {
+            if (categoryId != null) Notifier.saved(context, op, categoryId);
+            else Notifier.ask(context, op);
+        }
+        if (!old && r.amount != null) {
+            if (categoryId != null) HeadsUp.category(context, categoryId, r.amount);
+            HeadsUp.bill(context, op.getString("key"), r.amount);
+        }
         return r.amount == null
             ? UNREADABLE
             : (CaptureStore.money(context, r.amount) + " " + r.payee).trim();

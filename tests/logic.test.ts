@@ -1,13 +1,15 @@
 // Run with: bun run test. Every name and number here is made up.
 import {test, expect} from 'bun:test';
-import {paydayIn, makePlan, periodRange, expectedAmount, upcomingBills} from '../src/utils/plan';
-import {applyCaptures, fileUnsorted, CaptureState} from '../src/utils/capture';
+import {paydayIn, makePlan, periodRange, expectedAmount, upcomingBills, shareUntilPayday} from '../src/utils/plan';
+import {makeInsights, spanRange} from '../src/utils/insights';
+import {findHeadsUps} from '../src/utils/headsUp';
+import {applyCaptures, fileRest, fileUnsorted, CaptureState} from '../src/utils/capture';
 const cats:any=[{id:'cat_food',name:'Food',order:0},{id:'cat_chai',name:'Chai',order:1},{id:'cat_subs',name:'Subs',order:2}];
 const pms:any=[{id:'pm_upi'},{id:'pm_debit'}];
 const now=new Date(2026,11,23,12); const ctx={categories:cats,paymentMethods:pms,now};
 const empty:CaptureState={expenses:[],unsorted:[],payees:[],rules:[]};
 const pay=(seq:number,id:string,amount:number|undefined,extra:any={})=>({seq,id,op:'payment',amount,payee:'Mrs ASHA DEMO',key:'asha demo|demo@okbank',card:false,at:now.getTime(),...extra}) as any;
-const settings=(o:any={}):any=>({currencySymbol:'₹',numberFormat:'en-IN',monthlyBudget:null,salary:{amount:50000,payday:'second-last-working-day',savings:5000},...o});
+const settings=(o:any={}):any=>({currencySymbol:'₹',currencyPosition:'prefix',decimals:0,numberFormat:'en-IN',monthlyBudget:null,salary:{amount:50000,payday:'second-last-working-day',savings:5000},...o});
 const at=(y:number,m:number,d:number,h=12)=>new Date(y,m-1,d,h).toISOString();
 const exp=(o:any)=>({id:'e'+Math.random(),amount:100,categoryId:'cat_food',paymentMethodId:'pm_upi',tags:[],note:'',timestamp:at(2026,12,23),createdAt:'',updatedAt:'',...o}) as any;
 const rule=(o:any)=>({id:'r',title:'Power',amount:900,categoryId:'cat_food',paymentMethodId:'pm_upi',dayOfMonth:28,autoLog:false,active:true,...o}) as any;
@@ -75,4 +77,72 @@ test('bill payment settles the bill; autopay adds one bill',()=>{
   const op:any={seq:1,id:'m',op:'autopay',amount:119,payee:'DEMO MUSIC',key:'demo music|',day:7};
   const a=applyCaptures(empty,[op,{...op,seq:2,id:'n',amount:129}],ctx);
   expect(a.rules.length).toBe(1); expect(a.rules[0]).toMatchObject({title:'Demo Music',amount:129,dayOfMonth:7}); expect(a.expenses.length).toBe(0);
+});
+
+test('before the first payday, a share of the salary counts', () => {
+  // 27 Nov to 30 Dec is 33 days, and 7 are left.
+  const {salary} = settings();
+  expect(shareUntilPayday(salary, [], [], '2026-12-23')).toBe(Math.round((45000 * 7) / 33));
+  // A bill still to come is added, and its monthly amount taken out of the free money.
+  expect(shareUntilPayday(salary, [rule({})], [], '2026-12-23')).toBe(Math.round((44100 * 7) / 33 + 900));
+});
+test('insights compare up to the same day', () => {
+  const none = settings({salary: null});
+  const es = [
+    exp({amount: 100, timestamp: at(2026, 12, 1)}),
+    exp({amount: 50, timestamp: at(2026, 12, 23), note: 'Chai'}),
+    exp({amount: 70, timestamp: at(2026, 11, 2), note: 'chai'}),
+    exp({amount: 999, timestamp: at(2026, 11, 28)}),
+  ];
+  const today = '2026-12-23';
+  const i = makeInsights({
+    expenses: es,
+    categories: cats,
+    payees: [],
+    range: spanRange(1, 0, none, [], today),
+    previous: spanRange(1, -1, none, [], today),
+    todayKey: today,
+  });
+  expect(i.total).toBe(150);
+  expect(i.previousTotal).toBe(70);
+  expect(i.running.length).toBe(23);
+  expect(i.previousRunning.at(-1)).toBe(1069);
+  expect(i.payees).toEqual([{id: 'chai', name: 'Chai', total: 50, previous: 70}]);
+  expect(spanRange(6, 0, none, [], today)).toEqual({from: '2026-07-01', to: '2027-01-01'});
+});
+test('heads-up when a category passes last month, or a bill goes up', () => {
+  const none = settings({salary: null});
+  const find = (es: any[], rules: any[] = []) =>
+    findHeadsUps([...es, exp({amount: 1, timestamp: at(2026, 10, 1)})], cats, rules, none, [], '2026-12-23').map((h) => h.text);
+  const nov = exp({amount: 1000, timestamp: at(2026, 11, 5)});
+  expect(find([nov, exp({amount: 900})])).toEqual([]);
+  expect(find([nov, exp({amount: 1100})])).toEqual([]); // a single payment
+  expect(find([nov, exp({amount: 900}), exp({amount: 101})])).toEqual(["Food is past last month's total"]);
+  // Tracking began mid-November, so November's total means nothing.
+  expect(findHeadsUps([exp({amount: 1000, timestamp: at(2026, 11, 20)}), exp({amount: 900}), exp({amount: 101})], cats, [], none, [], '2026-12-23')).toEqual([]);
+  const bill = (amount: number, month: number) => exp({amount, recurringRuleId: 'r', timestamp: at(2026, month, 5)});
+  expect(find([bill(199, 11), bill(249, 12)], [rule({title: 'Demo TV'})])).toEqual(['Demo TV went up by ₹50']);
+  expect(find([bill(199, 11), bill(249, 12)], [rule({varies: true})])).toEqual([]);
+});
+
+test('old payments: matched to typed ones by day, and never change a bill', () => {
+  const morning = new Date(2026, 9, 5, 9).getTime();
+  const typed = (o: any) => exp({amount: 20, timestamp: at(2026, 10, 5, 20), ...o});
+  const old = {old: true, at: morning};
+  const link = (es: any[], ops: any[]) => applyCaptures({...empty, expenses: es}, ops, ctx);
+  expect(link([typed({})], [pay(1, '1', 20, old)]).unsorted.length).toBe(0);
+  expect(link([typed({})], [pay(1, '1', 20, old), pay(2, '2', 20, old)]).unsorted.length).toBe(1);
+  expect(link([typed({paymentMethodId: 'pm_cash'})], [pay(1, '1', 20, old)]).unsorted.length).toBe(1);
+  expect(link([typed({})], [pay(1, '1', 20, {at: morning})]).unsorted.length).toBe(1);
+  const bills = {...empty, rules: [rule({amount: 249, payeeKey: 'demo tv|', lastProcessedMonth: '2026-12'})]};
+  const s = applyCaptures(bills, [pay(1, '1', 199, {...old, key: 'demo tv|'})], ctx);
+  expect(s.rules[0]).toMatchObject({amount: 249, lastProcessedMonth: '2026-12'});
+  expect(s.expenses[0]).toMatchObject({amount: 199, recurringRuleId: 'r'});
+});
+test('tagging one files the rest from that payee, but not an unusual amount', () => {
+  let s = applyCaptures(empty, [pay(1, '1', 20), pay(2, '2', 30), pay(3, '3', 5000), pay(4, '4', 10, {key: 'other|'})], ctx);
+  s = fileUnsorted(s, '1', {categoryId: 'cat_chai', remember: true}, ctx);
+  s = fileRest(s, 'asha demo|demo@okbank', 'cat_chai', ctx);
+  expect(s.expenses.map((e) => e.amount).sort((a, b) => a - b)).toEqual([20, 30]);
+  expect(s.unsorted.map((u) => u.id).sort()).toEqual(['3', '4']);
 });

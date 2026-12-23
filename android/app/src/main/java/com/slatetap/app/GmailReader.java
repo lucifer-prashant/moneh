@@ -11,9 +11,13 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -32,7 +36,8 @@ final class GmailReader {
     private static final String BASE = "https://gmail.googleapis.com/gmail/v1/users/me/";
     private static final String FILE = "slatetap_mail";
     private static final Pattern ADDRESS = Pattern.compile("<([^<>]+)>\\s*$");
-    private static final int MAX_LOG = 200;
+    private static final int MAX_LOG = 3000;
+    static final int BACKFILL_MONTHS = 4;
     private static final long OVERLAP_SECONDS = 6 * 60 * 60;
 
     static final class TokenRejected extends IOException {}
@@ -58,7 +63,7 @@ final class GmailReader {
         return prefs(context).getString("account", "");
     }
 
-    /** Starts from now, so older emails are never opened. */
+    /** Starts from now. Older emails are opened only if you ask for them, see backfill(). */
     static void connected(Context context, String token) throws IOException, JSONException {
         String email = new JSONObject(http.get(BASE + "profile?fields=emailAddress", token)).optString("emailAddress");
         SharedPreferences prefs = prefs(context);
@@ -71,7 +76,7 @@ final class GmailReader {
     }
 
     static void disconnected(Context context) {
-        prefs(context).edit().remove("since").remove("checked").remove("account").remove("needsSignIn").commit();
+        prefs(context).edit().remove("since").remove("checked").remove("account").remove("needsSignIn").remove("backfill").commit();
     }
 
     /** Opens the bank's new emails, oldest first. Returns how many were new. */
@@ -82,7 +87,40 @@ final class GmailReader {
         long started = System.currentTimeMillis() / 1000;
         // Look back a little further than last time, in case an email was slow to arrive.
         long after = Math.max(since, prefs.getLong("checked", since) - OVERLAP_SECONDS);
+        int fresh = 0;
+        for (String id : find(token, "after:" + after)) {
+            if (open(context, token, id, false)) fresh++;
+        }
+        prefs.edit().putLong("checked", started).commit();
+        return fresh;
+    }
 
+    /**
+     * Opens the bank's emails from the months before Gmail was connected, without notifications.
+     * Emails already opened are skipped, so it can stop halfway and carry on later.
+     * Returns false if it was stopped.
+     */
+    static synchronized boolean backfill(Context context, String token, BooleanSupplier stopped)
+        throws IOException, JSONException {
+        SharedPreferences prefs = prefs(context);
+        long since = prefs.getLong("since", 0);
+        if (since == 0) return true;
+        long from = LocalDate.now().minusMonths(BACKFILL_MONTHS).atStartOfDay(ZoneId.systemDefault()).toEpochSecond();
+        List<String> ids = find(token, "after:" + from + " before:" + (since + 1));
+        for (int i = 0; i < ids.size(); i++) {
+            if (stopped.getAsBoolean()) return false;
+            open(context, token, ids.get(i), true);
+            if (i % 20 == 19) {
+                prefs.edit().putInt("backfillRead", i + 1).putInt("backfillTotal", ids.size()).commit();
+                SlateTapPlugin.onCapture();
+            }
+        }
+        prefs.edit().putInt("backfillRead", ids.size()).putInt("backfillTotal", ids.size()).commit();
+        return true;
+    }
+
+    /** Ids of the bank's emails in a stretch of time, oldest first. */
+    private static List<String> find(String token, String when) throws IOException, JSONException {
         List<String> ids = new ArrayList<>();
         String page = "";
         do {
@@ -90,43 +128,43 @@ final class GmailReader {
                 http.get(
                     BASE +
                         "messages?maxResults=100&q=" +
-                        Uri.encode("from:" + SENDER + " after:" + after) +
+                        Uri.encode("from:" + SENDER + " " + when) +
                         (page.isEmpty() ? "" : "&pageToken=" + Uri.encode(page)),
                     token
                 )
             );
             JSONArray messages = list.optJSONArray("messages");
             for (int i = 0; messages != null && i < messages.length(); i++) {
-                ids.add(0, messages.getJSONObject(i).getString("id"));
+                ids.add(messages.getJSONObject(i).getString("id"));
             }
             page = list.optString("nextPageToken");
         } while (!page.isEmpty());
-
-        int fresh = 0;
-        for (String id : ids) {
-            if (CaptureStore.wasSeen(context, "mail:" + id)) continue;
-            JSONObject message = new JSONObject(http.get(BASE + "messages/" + Uri.encode(id) + "?format=full", token));
-            try {
-                read(context, id, message);
-            } catch (JSONException | RuntimeException e) {
-                // One odd email must not hold up the ones after it.
-                Log.w("SlateTap", "Could not read an email", e);
-                log(context, message.optLong("internalDate", System.currentTimeMillis()), "HDFC email", Payments.UNREADABLE);
-            }
-            CaptureStore.markSeen(context, "mail:" + id);
-            fresh++;
-        }
-        prefs.edit().putLong("checked", started).commit();
-        return fresh;
+        Collections.reverse(ids);
+        return ids;
     }
 
-    private static void read(Context context, String id, JSONObject message) throws JSONException {
+    /** Returns false if this email was opened before. */
+    private static boolean open(Context context, String token, String id, boolean old) throws IOException, JSONException {
+        if (CaptureStore.wasSeen(context, "mail:" + id)) return false;
+        JSONObject message = new JSONObject(http.get(BASE + "messages/" + Uri.encode(id) + "?format=full", token));
+        try {
+            read(context, id, message, old);
+        } catch (JSONException | RuntimeException e) {
+            // One odd email must not hold up the ones after it.
+            Log.w("SlateTap", "Could not read an email", e);
+            log(context, message.optLong("internalDate", System.currentTimeMillis()), "HDFC email", Payments.UNREADABLE);
+        }
+        CaptureStore.markSeen(context, "mail:" + id);
+        return true;
+    }
+
+    private static void read(Context context, String id, JSONObject message, boolean old) throws JSONException {
         JSONObject payload = message.getJSONObject("payload");
         String subject = header(payload, "Subject");
         long at = message.optLong("internalDate", System.currentTimeMillis());
         // Gmail's search is loose, so check the exact address too.
         String result = SENDER.equals(address(header(payload, "From")))
-            ? Payments.handle(context, subject + " \n" + body(payload), "mail" + id, at)
+            ? Payments.handle(context, subject + " \n" + body(payload), "mail" + id, at, old)
             : "Skipped, other sender";
         log(context, at, subject, result);
     }

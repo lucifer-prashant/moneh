@@ -4,19 +4,22 @@ import {CalendarCheck, ChartNoAxesColumn, History, Plus} from 'lucide-react';
 import {AddView} from './components/AddView';
 import {BillsView} from './components/BillsView';
 import {HistoryFilter, HistoryView, NO_FILTER} from './components/HistoryView';
-import {MonthView} from './components/MonthView';
+import {InsightsView} from './components/InsightsView';
 import {SecurityGate} from './components/SecurityGate';
 import {PlanSheet, SalaryInSheet, SalarySetupSheet} from './components/SalarySheets';
 import {SettingsView} from './components/SettingsView';
 import {SortSheet} from './components/SortSheet';
+import {primaryButton, Sheet} from './components/ui';
 import {EmailsSheet} from './components/CaptureSettings';
 import {useExpenseStore} from './hooks/useExpenseStore';
-import {AppTab} from './types/expense';
+import {AppTab, Expense} from './types/expense';
 import {backUpToday} from './utils/autoBackup';
 import {goBack, useBackHandler} from './utils/backStack';
 import {toLocalDateKey} from './utils/formatters';
+import {findHeadsUps, newHeadsUp} from './utils/headsUp';
+import {payeeId, payeeName} from './utils/insights';
 import {makeSnapshot, NativeStatus, ReadEmail, SlateTap} from './utils/native';
-import {makePlan} from './utils/plan';
+import {makePlan, shareUntilPayday} from './utils/plan';
 import {isNativeApp} from './utils/platform';
 
 // Coming back after this long counts as opening the app again.
@@ -25,7 +28,7 @@ const REOPEN_AFTER_MS = 60000;
 const TABS: Array<{id: AppTab; label: string; Icon: typeof Plus}> = [
   {id: 'add', label: 'Add', Icon: Plus},
   {id: 'history', label: 'History', Icon: History},
-  {id: 'month', label: 'Month', Icon: ChartNoAxesColumn},
+  {id: 'month', label: 'Insights', Icon: ChartNoAxesColumn},
   {id: 'bills', label: 'Bills', Icon: CalendarCheck},
 ];
 
@@ -49,14 +52,19 @@ export default function App() {
   const {expenses, categories, payees, unsorted, incomes, recurringRules} = store;
   const plan = useMemo(
     () => makePlan({settings, incomes, expenses, unsorted, rules: recurringRules, todayKey}),
-    [settings, incomes, expenses, unsorted, recurringRules, todayKey]
+    [settings, incomes, expenses, unsorted, recurringRules, todayKey],
   );
+  const findAlerts = useCallback(
+    (all: Expense[]) => findHeadsUps(all, categories, recurringRules, settings, incomes, todayKey),
+    [categories, recurringRules, settings, incomes, todayKey],
+  );
+  const headsUps = useMemo(() => findAlerts(expenses), [findAlerts, expenses]);
   const spentToday = useMemo(
     () =>
       expenses
         .filter((e) => toLocalDateKey(e.timestamp) === todayKey)
         .reduce((sum, e) => sum + e.amount, 0),
-    [expenses, todayKey]
+    [expenses, todayKey],
   );
 
   // Android: take in what was captured, then hand back what the widget and reminders need.
@@ -107,13 +115,14 @@ export default function App() {
         expenses,
         rules: recurringRules,
         settings,
+        incomes,
         plan,
         todayKey,
       });
       void SlateTap.sync({snapshot});
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [categories, payees, expenses, recurringRules, settings, plan, todayKey]);
+  }, [categories, payees, expenses, recurringRules, settings, incomes, plan, todayKey]);
 
   useEffect(() => {
     if (!isNativeApp || expenses.length === 0) return;
@@ -126,6 +135,30 @@ export default function App() {
     setShowSettings(false);
     scroller.current?.scrollTo(0, 0);
   }, []);
+
+  // After one category is corrected, offer the same for everything else from that payee.
+  const [same, setSame] = useState<{ids: string[]; categoryId: string; name: string} | null>(null);
+  const offerSame = (candidates: Expense[], categoryId: string, name: string) => {
+    const ids = candidates.filter((e) => e.categoryId !== categoryId).map((e) => e.id);
+    if (ids.length > 0) setSame({ids, categoryId, name});
+  };
+  const updateExpense = (id: string, patch: Partial<Expense>) => {
+    store.updateExpense(id, patch);
+    const before = expenses.find((e) => e.id === id);
+    if (!before || !patch.categoryId || patch.categoryId === before.categoryId) return;
+    const who = payeeId(before, payees);
+    if (!who && !before.payeeKey) return;
+    offerSame(
+      expenses.filter(
+        (e) =>
+          e.id !== id &&
+          ((before.payeeKey && e.payeeKey === before.payeeKey) ||
+            (who && payeeId(e, payees) === who)),
+      ),
+      patch.categoryId,
+      patch.note || payeeName(before, payees),
+    );
+  };
 
   const openHistory = (patch: Partial<HistoryFilter>) => {
     setFilter({...NO_FILTER, ...patch});
@@ -165,7 +198,12 @@ export default function App() {
         setSheet('salary-in');
       } else if (screen === 'settings') {
         setShowSettings(true);
-      } else if (screen === 'history' || screen === 'month' || screen === 'bills' || screen === 'add') {
+      } else if (
+        screen === 'history' ||
+        screen === 'month' ||
+        screen === 'bills' ||
+        screen === 'add'
+      ) {
         openTab(screen);
       }
     });
@@ -195,7 +233,12 @@ export default function App() {
     );
   }
 
-  const showUndo = store.undoState && (tab !== 'add' || store.undoState.expense.payeeKey) && !showSettings;
+  // Add shows its own Undo for what was typed there.
+  const typedHere =
+    tab === 'add' &&
+    store.undoState?.type === 'added' &&
+    !store.undoState.expenses?.some((e) => e.payeeKey);
+  const showUndo = store.undoState && !typedHere && !showSettings;
   const notice = locked
     ? null
     : native?.needsSignIn
@@ -215,7 +258,15 @@ export default function App() {
                   await refreshNative();
                 },
               }
-            : null;
+            : native?.gmail && native.backfill === ''
+              ? {
+                  text: 'Add the last 4 months from HDFC',
+                  onClick: async () => {
+                    await SlateTap.backfill();
+                    await refreshNative();
+                  },
+                }
+              : null;
 
   return (
     <div className="mx-auto flex h-[100dvh] max-w-md flex-col bg-black pt-safe text-slate-50">
@@ -230,7 +281,14 @@ export default function App() {
             payees={payees}
             native={native}
             onNativeChange={refreshNative}
-            onSavePayee={store.savePayee}
+            onSavePayee={(payee) => {
+              store.savePayee(payee);
+              offerSame(
+                expenses.filter((e) => e.payeeKey === payee.key),
+                payee.categoryId,
+                payee.name,
+              );
+            }}
             onForgetPayee={store.forgetPayee}
             onOpenSalary={() => setSheet('salary')}
             onUpdateSettings={store.updateSettings}
@@ -252,6 +310,11 @@ export default function App() {
           />
         ) : tab === 'add' ? (
           <AddView
+            expenses={expenses}
+            todayKey={todayKey}
+            onPaymentMethodChange={(defaultPaymentMethodId) =>
+              store.updateSettings({defaultPaymentMethodId})
+            }
             categories={store.activeCategories}
             paymentMethods={store.activePaymentMethods}
             tags={store.tags}
@@ -260,7 +323,13 @@ export default function App() {
             spentToday={spentToday}
             notice={notice}
             historyLocked={locked}
-            onSave={store.addExpense}
+            onSave={(input) => {
+              const {expense, crossedAlerts} = store.addExpense(input);
+              return {
+                crossedAlerts,
+                headsUp: newHeadsUp(headsUps, findAlerts([expense, ...expenses])),
+              };
+            }}
             onUndo={store.performUndo}
             onOpenToday={() => openHistory({from: todayKey, to: todayKey})}
             onOpenPlan={() => setSheet('plan')}
@@ -272,24 +341,29 @@ export default function App() {
             categories={store.categories}
             paymentMethods={store.paymentMethods}
             tags={store.tags}
+            payees={payees}
             settings={settings}
             unsortedCount={unsorted.length}
             onSort={() => setSheet('sort')}
             filter={filter}
             onFilterChange={setFilter}
-            onUpdate={store.updateExpense}
+            onUpdate={updateExpense}
             onDelete={store.deleteExpense}
           />
         ) : tab === 'month' ? (
-          <MonthView
+          <InsightsView
             expenses={store.expenses}
             categories={store.categories}
             paymentMethods={store.paymentMethods}
+            payees={payees}
             settings={settings}
             todayKey={todayKey}
             onOpenHistory={openHistory}
             incomes={incomes}
             plan={plan}
+            headsUps={headsUps}
+            unsorted={unsorted}
+            onSort={() => setSheet('sort')}
             onOpenPlan={() => setSheet('plan')}
             onSetSalary={() => setSheet('salary')}
           />
@@ -337,10 +411,10 @@ export default function App() {
             if (isNativeApp) void SlateTap.dismiss({id});
             if (unsorted.length === 1) closeSheet();
           }}
-          onDismiss={(id) => {
-            store.dismissPayment(id);
-            if (isNativeApp) void SlateTap.dismiss({id});
-            if (unsorted.length === 1) closeSheet();
+          onDismiss={(ids) => {
+            store.dismissPayments(ids);
+            if (isNativeApp) ids.forEach((id) => void SlateTap.dismiss({id}));
+            if (unsorted.length === ids.length) closeSheet();
           }}
           onClose={closeSheet}
         />
@@ -348,10 +422,14 @@ export default function App() {
       {sheet === 'salary' && (
         <SalarySetupSheet
           settings={settings}
-          needsOpening={incomes.length === 0}
-          onSave={(salary, opening) => {
+          onSave={(salary) => {
             store.updateSettings({salary, monthlyBudget: null});
-            if (opening !== null) store.addIncome('opening', opening);
+            if (!incomes.some((i) => i.kind === 'salary')) {
+              store.addIncome(
+                'estimate',
+                shareUntilPayday(salary, recurringRules, expenses, todayKey),
+              );
+            }
             closeSheet();
           }}
           onRemove={() => {
@@ -373,6 +451,32 @@ export default function App() {
       )}
       {sheet === 'plan' && plan && (
         <PlanSheet settings={settings} plan={plan} onClose={closeSheet} />
+      )}
+      {same && (
+        <Sheet title={same.name} onClose={() => setSame(null)}>
+          <p className="pb-5 text-base text-slate-200">
+            Change{' '}
+            {same.ids.length === 1 ? 'the other payment' : `the other ${same.ids.length} payments`}{' '}
+            to {categories.find((c) => c.id === same.categoryId)?.name} too?
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              store.recategorize(same.ids, same.categoryId);
+              setSame(null);
+            }}
+            className={primaryButton}
+          >
+            Change {same.ids.length === 1 ? 'it' : `all ${same.ids.length}`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSame(null)}
+            className="mt-2 min-h-[48px] w-full text-base font-medium text-slate-300"
+          >
+            Only this one
+          </button>
+        </Sheet>
       )}
       {emails && <EmailsSheet emails={emails} onClose={() => setEmails(null)} />}
 

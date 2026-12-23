@@ -57,6 +57,22 @@ export function formatDateFriendly(dateKey: string): string {
   return dt.toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
 }
 
+/** "₹12K" or "₹1.5L", for charts. */
+export function formatCompact(amount: number, settings: AppSettings): string {
+  const units: Array<[number, string]> =
+    settings.numberFormat === 'en-IN'
+      ? [[1e7, 'Cr'], [1e5, 'L'], [1e3, 'K']]
+      : [[1e6, 'M'], [1e3, 'K']];
+  const unit = units.find(([size]) => amount >= size);
+  if (!unit) return formatCurrency(Math.round(amount), {...settings, decimals: 0});
+  const short = Number((amount / unit[0]).toFixed(amount / unit[0] < 10 ? 1 : 0)) + unit[1];
+  return settings.currencyPosition === 'prefix'
+    ? `${settings.currencySymbol}${short}`
+    : `${short} ${settings.currencySymbol}`;
+}
+
+export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
 /** "30 Dec" */
 export function formatDay(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);

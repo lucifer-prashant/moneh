@@ -15,6 +15,7 @@ final class Notifier {
 
     static final String PAYMENTS = "payments";
     static final String REMINDERS = "reminders";
+    static final String HEADS_UP = "headsup";
     private static final int ID = 1;
     private static final long SAVED_FOR_MS = 10 * 60 * 1000;
 
@@ -29,6 +30,9 @@ final class Notifier {
         manager.createNotificationChannel(payments);
         manager.createNotificationChannel(
             new NotificationChannel(REMINDERS, "Bills and payday", NotificationManager.IMPORTANCE_DEFAULT)
+        );
+        manager.createNotificationChannel(
+            new NotificationChannel(HEADS_UP, "Heads-up alerts", NotificationManager.IMPORTANCE_DEFAULT)
         );
     }
 
@@ -84,6 +88,10 @@ final class Notifier {
                 .setContentTitle(reminder.optString("title"))
                 .setContentText(reminder.optString("text"))
         );
+    }
+
+    static void headsUp(Context context, String id, String title, String text) {
+        post(context, id, builder(context, HEADS_UP, "month").setContentTitle(title).setContentText(text));
     }
 
     static void reconnect(Context context) {

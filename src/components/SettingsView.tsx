@@ -173,6 +173,14 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         </Section>
       )}
 
+      <section className="border-t border-white/10 py-4">
+        <Toggle
+          label="Heads-up alerts"
+          checked={settings.headsUps !== false}
+          onChange={(headsUps) => onUpdateSettings({headsUps})}
+        />
+      </section>
+
       <Section title="Categories">
         <ul>
           {sortedCategories.map((c, i) => (

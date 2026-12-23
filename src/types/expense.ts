@@ -70,10 +70,13 @@ export interface UnsortedPayment {
   timestamp: string;
 }
 
-/** The start of a spending period: a salary, or the money in hand when you set this up. */
+/**
+ * The start of a spending period: a salary, or a share of it for the days left when you set it up.
+ * "opening" is an amount typed in version 2.1 and earlier.
+ */
 export interface Income {
   id: string;
-  kind: 'salary' | 'opening';
+  kind: 'salary' | 'estimate' | 'opening';
   timestamp: string;
   amount: number;
 }
@@ -106,6 +109,8 @@ export interface AppSettings {
   salary: Salary | null;
   defaultPaymentMethodId: string;
   hapticsEnabled: boolean;
+  /** Alerts when a category passes last month's total or a bill goes up. On unless false. */
+  headsUps?: boolean;
   security: SecuritySettings;
 }
 

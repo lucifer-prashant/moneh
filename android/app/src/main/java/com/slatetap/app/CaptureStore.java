@@ -23,7 +23,7 @@ final class CaptureStore {
     private static final String OPS = "ops";
     private static final String SEEN = "seen";
     private static final String SNAPSHOT = "snapshot";
-    private static final int MAX_SEEN = 2000;
+    private static final int MAX_SEEN = 8000;
     private static final Object LOCK = new Object();
 
     private CaptureStore() {}
@@ -68,6 +68,8 @@ final class CaptureStore {
             ops.put(op);
             prefs.edit().putString(OPS, ops.toString()).putLong("next", next + 1).commit();
         }
+        // Old payments come by the hundred, and the app is told about them in batches.
+        if (op.optBoolean("old")) return;
         SlateTapPlugin.onCapture();
         SafeWidget.refresh(context);
     }
@@ -150,13 +152,14 @@ final class CaptureStore {
     static Double safeToday(Context context, LocalDate today) {
         JSONObject plan = snapshot(context).optJSONObject("plan");
         if (plan == null) return null;
+        long since = plan.optLong("since", 0);
         double earlier = 0;
         double todays = 0;
         JSONArray ops = ops(context);
         for (int i = 0; i < ops.length(); i++) {
             JSONObject op = ops.optJSONObject(i);
             // An undone payment still left the account. It only goes back to be sorted.
-            if (!"payment".equals(op.optString("op"))) continue;
+            if (!"payment".equals(op.optString("op")) || op.optLong("at") < since) continue;
             LocalDate day = Instant.ofEpochMilli(op.optLong("at")).atZone(ZoneId.systemDefault()).toLocalDate();
             if (day.isBefore(today)) earlier += op.optDouble("amount", 0);
             else todays += op.optDouble("amount", 0);

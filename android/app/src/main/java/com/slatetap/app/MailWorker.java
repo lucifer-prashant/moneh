@@ -5,6 +5,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
+import androidx.work.Data;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.NetworkType;
@@ -31,6 +32,7 @@ public class MailWorker extends Worker {
 
     private static final String PERIODIC = "mail";
     private static final String NOW = "mail-now";
+    private static final String BACKFILL = "mail-backfill";
     private static final int MAX_ATTEMPTS = 5;
 
     public MailWorker(@NonNull Context context, @NonNull WorkerParameters params) {
@@ -61,7 +63,23 @@ public class MailWorker extends Worker {
         );
     }
 
+    /** Reads the months before Gmail was connected, once. */
+    static void backfill(Context context) {
+        if (!GmailReader.isConnected(context)) return;
+        GmailReader.prefs(context).edit().putString("backfill", "running").putInt("backfillRead", 0).putInt("backfillTotal", 0).commit();
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            BACKFILL,
+            ExistingWorkPolicy.KEEP,
+            new OneTimeWorkRequest.Builder(MailWorker.class)
+                .setInputData(new Data.Builder().putBoolean(BACKFILL, true).build())
+                .setConstraints(online())
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 15, TimeUnit.SECONDS)
+                .build()
+        );
+    }
+
     static void stop(Context context) {
+        WorkManager.getInstance(context).cancelUniqueWork(BACKFILL);
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC);
         WorkManager.getInstance(context).cancelUniqueWork(NOW);
     }
@@ -89,10 +107,17 @@ public class MailWorker extends Worker {
                 boolean first = !GmailReader.prefs(context).getBoolean("needsSignIn", false);
                 GmailReader.prefs(context).edit().putBoolean("needsSignIn", true).commit();
                 if (first) Notifier.reconnect(context);
+                if (getInputData().getBoolean(BACKFILL, false)) GmailReader.prefs(context).edit().remove("backfill").commit();
                 return Result.success();
             }
             try {
-                GmailReader.check(context, access.getAccessToken());
+                if (!getInputData().getBoolean(BACKFILL, false)) {
+                    GmailReader.check(context, access.getAccessToken());
+                } else if (GmailReader.backfill(context, access.getAccessToken(), this::isStopped)) {
+                    GmailReader.prefs(context).edit().putString("backfill", "done").commit();
+                } else {
+                    return Result.retry();
+                }
             } catch (GmailReader.TokenRejected e) {
                 await(
                     Identity.getAuthorizationClient(context).clearToken(
@@ -114,7 +139,10 @@ public class MailWorker extends Worker {
     }
 
     private Result retry() {
-        return getRunAttemptCount() < MAX_ATTEMPTS ? Result.retry() : Result.success();
+        if (getRunAttemptCount() < MAX_ATTEMPTS) return Result.retry();
+        // Gives the button back, so it can be started again. It carries on where it stopped.
+        if (getInputData().getBoolean(BACKFILL, false)) GmailReader.prefs(getApplicationContext()).edit().remove("backfill").commit();
+        return Result.success();
     }
 
     private static <T> T await(com.google.android.gms.tasks.Task<T> task)

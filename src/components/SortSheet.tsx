@@ -1,7 +1,12 @@
 import React, {useState} from 'react';
 import {AppSettings, Category, Payee, UnsortedPayment} from '../types/expense';
 import {tidyName} from '../utils/capture';
-import {formatCurrency, formatDateFriendly, formatTimeShort, toLocalDateKey} from '../utils/formatters';
+import {
+  formatCurrency,
+  formatDateFriendly,
+  formatTimeShort,
+  toLocalDateKey,
+} from '../utils/formatters';
 import {DynamicIcon} from './IconPicker';
 import {Field, fieldClass, Sheet, Toggle} from './ui';
 
@@ -12,19 +17,26 @@ interface SortSheetProps {
   settings: AppSettings;
   onSort: (
     id: string,
-    choice: {categoryId: string; amount?: number; name?: string; remember: boolean}
+    choice: {categoryId: string; amount?: number; name?: string; remember: boolean},
   ) => void;
-  onDismiss: (id: string) => void;
+  onDismiss: (ids: string[]) => void;
   onClose: () => void;
 }
 
 export const SortSheet: React.FC<SortSheetProps> = ({payments, onClose, ...rest}) => {
-  const payment = payments[0];
+  const payment = nextToSort(payments);
   const title = payments.length === 1 ? 'To sort' : `${payments.length} to sort`;
   return (
     <Sheet title={title} onClose={onClose}>
       {payment ? (
-        <SortOne key={payment.id} payment={payment} {...rest} />
+        <SortOne
+          key={payment.id}
+          payment={payment}
+          others={payments.filter(
+            (p) => payment.key && p.key === payment.key && p.id !== payment.id,
+          )}
+          {...rest}
+        />
       ) : (
         <p className="py-10 text-center text-base text-slate-400">All sorted.</p>
       )}
@@ -32,9 +44,24 @@ export const SortSheet: React.FC<SortSheetProps> = ({payments, onClose, ...rest}
   );
 };
 
+const NEW_MS = 2 * 24 * 60 * 60 * 1000;
+
+/** The newest one, or once those are done, one from whoever has the most waiting. */
+function nextToSort(payments: UnsortedPayment[]): UnsortedPayment | undefined {
+  const newest = [...payments].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  if (newest[0] && Date.now() - new Date(newest[0].timestamp).getTime() < NEW_MS) return newest[0];
+  const waiting = new Map<string, number>();
+  for (const p of payments) waiting.set(p.key, (waiting.get(p.key) ?? 0) + (p.key ? 1 : 0));
+  return newest.sort((a, b) => (waiting.get(b.key) ?? 0) - (waiting.get(a.key) ?? 0))[0];
+}
+
 const SortOne: React.FC<
-  Omit<SortSheetProps, 'payments' | 'onClose'> & {payment: UnsortedPayment}
-> = ({payment, payees, categories, settings, onSort, onDismiss}) => {
+  Omit<SortSheetProps, 'payments' | 'onClose'> & {
+    payment: UnsortedPayment;
+    /** Waiting from the same payee. */
+    others: UnsortedPayment[];
+  }
+> = ({payment, others, payees, categories, settings, onSort, onDismiss}) => {
   const known =
     payees.find((p) => p.key === payment.key) ??
     payees.find((p) => payment.key && p.key.split('|')[0] === payment.key.split('|')[0]);
@@ -76,12 +103,17 @@ const SortOne: React.FC<
             />
           </Field>
         ) : (
-          <div className="num text-5xl font-semibold">{formatCurrency(payment.amount, settings)}</div>
+          <div className="num text-5xl font-semibold">
+            {formatCurrency(payment.amount, settings)}
+          </div>
         )}
         <p className="mt-1.5 text-sm text-slate-400">
           {payment.card ? 'Card' : 'UPI'} · {formatDateFriendly(toLocalDateKey(payment.timestamp))},{' '}
           {formatTimeShort(payment.timestamp)}
-          {payment.payee && known && known.name !== tidyName(payment.payee) && ` · ${tidyName(payment.payee)}`}
+          {payment.payee &&
+            known &&
+            known.name !== tidyName(payment.payee) &&
+            ` · ${tidyName(payment.payee)}`}
         </p>
       </div>
       <Field label="Paid to">
@@ -93,7 +125,15 @@ const SortOne: React.FC<
         />
       </Field>
       {payment.key !== '' && (
-        <Toggle label="Remember for next time" checked={remember} onChange={setRemember} />
+        <Toggle
+          label={
+            others.length > 0
+              ? `Same for ${others.length} more, and next time`
+              : 'Remember for next time'
+          }
+          checked={remember}
+          onChange={setRemember}
+        />
       )}
       <div className="grid grid-cols-3 gap-2">
         {categories.map((c) => (
@@ -114,10 +154,12 @@ const SortOne: React.FC<
       </div>
       <button
         type="button"
-        onClick={() => onDismiss(payment.id)}
+        onClick={() => onDismiss([payment, ...(remember ? others : [])].map((p) => p.id))}
         className="min-h-[48px] w-full text-base font-medium text-slate-400"
       >
-        Not my expense
+        {remember && others.length > 0
+          ? `Not my expenses (${others.length + 1})`
+          : 'Not my expense'}
       </button>
     </div>
   );

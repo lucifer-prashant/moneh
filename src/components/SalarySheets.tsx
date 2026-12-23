@@ -21,27 +21,24 @@ const MoneyInput: React.FC<{value: string; onChange: (value: string) => void; pl
   />
 );
 
-/** Sets the salary and payday, and how much there is to last until then. */
+/** Sets the salary, payday and savings. */
 export const SalarySetupSheet: React.FC<{
   settings: AppSettings;
-  needsOpening: boolean;
-  onSave: (salary: Salary, opening: number | null) => void;
+  onSave: (salary: Salary) => void;
   onRemove: () => void;
   onClose: () => void;
-}> = ({settings, needsOpening, onSave, onRemove, onClose}) => {
+}> = ({settings, onSave, onRemove, onClose}) => {
   const {salary} = settings;
   const [amount, setAmount] = useState(salary ? String(salary.amount) : '');
   const [savings, setSavings] = useState(salary?.savings ? String(salary.savings) : '');
   const [payday, setPayday] = useState<Payday>(salary?.payday ?? 'second-last-working-day');
   const [day, setDay] = useState(typeof payday === 'number' ? String(payday) : '1');
-  const [opening, setOpening] = useState('');
 
   const onDay = typeof payday === 'number';
   const parsedDay = Number(day);
   const valid =
     parseFloat(amount) > 0 &&
-    (!onDay || (Number.isInteger(parsedDay) && parsedDay >= 1 && parsedDay <= 31)) &&
-    (!needsOpening || parseFloat(opening) >= 0);
+    (!onDay || (Number.isInteger(parsedDay) && parsedDay >= 1 && parsedDay <= 31));
 
   return (
     <Sheet title="Salary" onClose={onClose}>
@@ -55,8 +52,7 @@ export const SalarySetupSheet: React.FC<{
               amount: parseFloat(amount),
               payday: onDay ? parsedDay : payday,
               savings: parseFloat(savings) || 0,
-            },
-            needsOpening ? parseFloat(opening) : null
+            }
           );
         }}
       >
@@ -95,11 +91,6 @@ export const SalarySetupSheet: React.FC<{
         <Field label={`Save each month (${settings.currencySymbol})`}>
           <MoneyInput value={savings} onChange={setSavings} placeholder="0" />
         </Field>
-        {needsOpening && (
-          <Field label={`Money you have until payday (${settings.currencySymbol})`}>
-            <MoneyInput value={opening} onChange={setOpening} />
-          </Field>
-        )}
         <div className="space-y-2">
           <button type="submit" disabled={!valid} className={primaryButton}>
             Save
@@ -162,7 +153,7 @@ export const PlanSheet: React.FC<{settings: AppSettings; plan: Plan; onClose: ()
 }) => {
   const money = (n: number) => formatCurrency(n, settings);
   const rows: Array<[string, number]> = [
-    ['Money in', plan.income],
+    [plan.estimated ? 'Share of your salary' : 'Money in', plan.income],
     ['Savings', -plan.savings],
     ['Spent', -plan.spent],
     ...plan.bills.map((b): [string, number] => [`${b.rule.title}, ${formatDay(b.dueDate)}`, -b.amount]),

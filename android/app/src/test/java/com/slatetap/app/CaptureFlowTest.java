@@ -206,6 +206,80 @@ public class CaptureFlowTest {
     }
 
     @Test
+    public void deletedPaymentDoesNotComeBack() throws Exception {
+        pay("a", "20.00", "ASHA DEMO");
+        GmailReader.check(context, "token");
+        // The app has read it, and you have deleted it there.
+        CaptureStore.removeUpTo(context, op(0).getLong("seq"));
+        GmailReader.check(context, "token");
+        GmailReader.disconnected(context);
+        GmailReader.connected(context, "token");
+        GmailReader.check(context, "token");
+        assertEquals(0, CaptureStore.ops(context).length());
+    }
+
+    @Test
+    public void headsUpWhenPassingLastMonthAndWhenABillGoesUp() throws Exception {
+        JSONObject snapshot = CaptureStore.snapshot(context);
+        snapshot.getJSONObject("payees").put(
+            "asha demo|demo@okbank",
+            new JSONObject().put("name", "Chai stall").put("categoryId", "cat_chai").put("max", 500)
+        );
+        snapshot.put(
+            "headsUps",
+            new JSONObject()
+                .put("categories", new JSONObject().put("cat_chai", new JSONObject().put("spent", 550).put("count", 4).put("last", 600)))
+                .put("bills", new JSONObject().put("demo tv|demo@okbank", new JSONObject().put("title", "Demo TV").put("amount", 199)))
+        );
+        CaptureStore.saveSnapshot(context, snapshot);
+        pay("a", "50.00", "ASHA DEMO");
+        GmailReader.check(context, "token");
+        assertNull(notification("heads_cat_chai"));
+        pay("b", "10.00", "ASHA DEMO");
+        GmailReader.check(context, "token");
+        assertEquals("Chai is past last month's total", title(notification("heads_cat_chai")));
+        // Only once, not on every payment after it.
+        Notifier.cancel(context, "heads_cat_chai");
+        pay("c", "10.00", "ASHA DEMO");
+        pay("d", "249.00", "DEMO TV");
+        GmailReader.check(context, "token");
+        assertNull(notification("heads_cat_chai"));
+        assertEquals("Demo TV went up by ₹50", title(notification("heads_demo tv|demo@okbank")));
+    }
+
+    @Test
+    public void backfillIsQuietAndCarriesOnAfterAStop() throws Exception {
+        for (int i = 0; i < 5; i++) pay("old" + i, "20.00", "ASHA DEMO");
+        requests.clear();
+        assertFalse(GmailReader.backfill(context, "token", () -> CaptureStore.ops(context).length() == 2));
+        assertEquals(2, CaptureStore.ops(context).length());
+        assertTrue(GmailReader.backfill(context, "token", () -> false));
+        assertEquals(5, CaptureStore.ops(context).length());
+        assertTrue(op(0).getBoolean("old"));
+        assertEquals(5, GmailReader.log(context).length());
+        assertEquals(5, requests.stream().filter(u -> u.contains("format=full")).count());
+        assertEquals(0, Shadows.shadowOf(context.getSystemService(NotificationManager.class)).size());
+
+        String query = Uri.parse(requests.get(0)).getQueryParameter("q");
+        assertTrue(query, query.matches("from:alerts@hdfcbank\\.bank\\.in after:\\d+ before:\\d+"));
+        long after = Long.parseLong(query.replaceAll(".*after:(\\d+).*", "$1"));
+        assertEquals(LocalDate.now().minusMonths(4), java.time.Instant.ofEpochSecond(after).atZone(java.time.ZoneId.systemDefault()).toLocalDate());
+
+        GmailReader.check(context, "token");
+        assertEquals(5, CaptureStore.ops(context).length());
+    }
+
+    @Test
+    public void widgetIgnoresPaymentsFromBeforeThisPeriod() throws Exception {
+        JSONObject snapshot = CaptureStore.snapshot(context);
+        snapshot.getJSONObject("plan").put("since", System.currentTimeMillis() - 1000);
+        CaptureStore.saveSnapshot(context, snapshot);
+        pay("a", "500.00", "ASHA DEMO");
+        GmailReader.backfill(context, "token", () -> false);
+        assertEquals("₹100", widgetValue());
+    }
+
+    @Test
     public void disconnectStopsReading() throws Exception {
         GmailReader.disconnected(context);
         pay("a", "20.00", "ASHA DEMO");

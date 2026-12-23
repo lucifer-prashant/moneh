@@ -21,6 +21,7 @@ import {
   applyCaptures,
   CaptureOp,
   CaptureState,
+  fileRest,
   fileUnsorted,
   isCaptured,
   markSettled,
@@ -60,9 +61,13 @@ export interface ThresholdNotice {
 }
 
 export interface UndoState {
-  type: 'added' | 'deleted';
-  expense: Expense;
+  type: 'added' | 'deleted' | 'dismissed' | 'recategorized';
   label: string;
+  /** Added or deleted. When one tap filed several payments, all of them. */
+  expenses?: Expense[];
+  dismissed?: UnsortedPayment[];
+  /** Before their category changed. */
+  before?: {expenses: Expense[]; rules: RecurringRule[]};
   /** What was remembered before a payment was sorted, so that undo forgets the wrong choice. */
   payees?: Payee[];
 }
@@ -253,24 +258,55 @@ export function useExpenseStore() {
 
   const sortPayment = useCallback(
     (id: string, choice: {categoryId: string; amount?: number; name?: string; remember: boolean}) => {
-      const next = fileUnsorted(latest.current, id, choice, {...latest.current, now: new Date()});
-      const payeesBefore = latest.current.payees;
+      const context = {...latest.current, now: new Date()};
+      const {payees: payeesBefore, unsorted: waiting} = latest.current;
+      let next = fileUnsorted(latest.current, id, choice, context);
       const expense = next.expenses.find((e) => e.id === `cap_${id}`);
       if (!expense) return;
+      if (choice.remember) next = fileRest(next, expense.payeeKey ?? '', choice.categoryId, context);
+      const left = new Set(next.unsorted.map((u) => u.id));
+      const filed = new Set(waiting.filter((u) => !left.has(u.id)).map((u) => `cap_${u.id}`));
+      const expenses = next.expenses.filter((e) => filed.has(e.id));
       setCaptureState(next);
       const name = categories.find((c) => c.id === choice.categoryId)?.name ?? 'Expense';
       setUndoState({
         type: 'added',
-        expense,
-        label: `${settings.currencySymbol}${expense.amount} · ${name}`,
+        expenses,
+        label:
+          expenses.length > 1
+            ? `${expenses.length} payments · ${name}`
+            : `${settings.currencySymbol}${expense.amount} · ${name}`,
         payees: payeesBefore,
       });
     },
     [setCaptureState, categories, settings.currencySymbol]
   );
 
-  const dismissPayment = useCallback((id: string) => {
-    setUnsorted((prev) => prev.filter((u) => u.id !== id));
+  const dismissPayments = useCallback((ids: string[]) => {
+    const dismissed = latest.current.unsorted.filter((u) => ids.includes(u.id));
+    setUnsorted((prev) => prev.filter((u) => !ids.includes(u.id)));
+    setUndoState({
+      type: 'dismissed',
+      dismissed,
+      label: dismissed.length === 1 ? 'Payment removed' : `${dismissed.length} payments removed`,
+    });
+  }, []);
+
+  /** Moves expenses to a category, along with the bills they came from. */
+  const recategorize = useCallback((ids: string[], categoryId: string) => {
+    const {expenses, rules} = latest.current;
+    const changed = expenses.filter((e) => ids.includes(e.id));
+    const ruleIds = new Set(changed.map((e) => e.recurringRuleId));
+    const updatedAt = new Date().toISOString();
+    setExpenses((prev) =>
+      prev.map((e) => (ids.includes(e.id) ? {...e, categoryId, updatedAt} : e))
+    );
+    setRecurringRules((prev) => prev.map((r) => (ruleIds.has(r.id) ? {...r, categoryId} : r)));
+    setUndoState({
+      type: 'recategorized',
+      before: {expenses: changed, rules: rules.filter((r) => ruleIds.has(r.id))},
+      label: `${changed.length} ${changed.length === 1 ? 'expense' : 'expenses'} changed`,
+    });
   }, []);
 
   const savePayee = useCallback((payee: Payee) => {
@@ -281,12 +317,12 @@ export function useExpenseStore() {
     setPayees((prev) => prev.filter((p) => p.key !== key));
   }, []);
 
-  const addIncome = useCallback((kind: Income['kind'], amount: number) => {
+  const addIncome = useCallback((kind: 'salary' | 'estimate', amount: number) => {
     const now = new Date();
-    // Salary covers everything spent on the day it lands. An opening amount counts from now.
-    if (kind === 'salary') now.setHours(0, 0, 0, 0);
+    // Covers everything spent that day.
+    now.setHours(0, 0, 0, 0);
     setIncomes((prev) => [
-      ...prev.filter((i) => kind === 'salary' || i.kind !== 'opening'),
+      ...prev.filter((i) => i.kind === 'salary'),
       {id: `inc_${Date.now()}`, kind, amount, timestamp: now.toISOString()},
     ]);
   }, []);
@@ -359,7 +395,7 @@ export function useExpenseStore() {
         categories.find((c) => c.id === input.categoryId)?.name ?? 'Expense';
       setUndoState({
         type: 'added',
-        expense: newExpense,
+        expenses: [newExpense],
         label: `Logged ${settings.currencySymbol}${input.amount} · ${catName}`,
       });
 
@@ -397,7 +433,7 @@ export function useExpenseStore() {
       setExpenses((prev) => prev.filter((e) => e.id !== id));
       setUndoState({
         type: 'deleted',
-        expense: target,
+        expenses: [target],
         label: `Deleted ${settings.currencySymbol}${target.amount}`,
       });
     },
@@ -406,19 +442,31 @@ export function useExpenseStore() {
 
   const performUndo = useCallback(() => {
     if (!undoState) return;
-    if (undoState.type === 'added' && isCaptured(undoState.expense)) {
+    const {type, expenses: touched = [], dismissed = [], before} = undoState;
+    if (type === 'dismissed') {
+      setUnsorted((prev) => [...dismissed, ...prev]);
+    } else if (type === 'recategorized') {
+      const category = new Map(
+        [...(before?.expenses ?? []), ...(before?.rules ?? [])].map((x) => [x.id, x.categoryId])
+      );
+      setExpenses((prev) =>
+        prev.map((e) => ({...e, categoryId: category.get(e.id) ?? e.categoryId}))
+      );
+      setRecurringRules((prev) =>
+        prev.map((r) => ({...r, categoryId: category.get(r.id) ?? r.categoryId}))
+      );
+    } else if (type === 'deleted') {
+      setExpenses((prev) => [...touched, ...prev]);
+    } else if (touched.some(isCaptured)) {
       const payees = undoState.payees ?? latest.current.payees;
-      setCaptureState(unfile({...latest.current, payees}, undoState.expense));
-    } else if (undoState.type === 'added') {
-      setExpenses((prev) => prev.filter((e) => e.id !== undoState.expense.id));
-      const {recurringRuleId} = undoState.expense;
-      if (recurringRuleId) {
-        setRecurringRules((prev) =>
-          prev.map((r) => (r.id === recurringRuleId ? {...r, lastProcessedMonth: undefined} : r))
-        );
-      }
+      setCaptureState(touched.reduce(unfile, {...latest.current, payees}));
     } else {
-      setExpenses((prev) => [undoState.expense, ...prev]);
+      const ids = new Set(touched.map((e) => e.id));
+      const ruleIds = new Set(touched.map((e) => e.recurringRuleId));
+      setExpenses((prev) => prev.filter((e) => !ids.has(e.id)));
+      setRecurringRules((prev) =>
+        prev.map((r) => (ruleIds.has(r.id) ? {...r, lastProcessedMonth: undefined} : r))
+      );
     }
     setUndoState(null);
   }, [undoState, setCaptureState]);
@@ -618,7 +666,8 @@ export function useExpenseStore() {
     incomes,
     takeCaptures,
     sortPayment,
-    dismissPayment,
+    dismissPayments,
+    recategorize,
     savePayee,
     forgetPayee,
     addIncome,

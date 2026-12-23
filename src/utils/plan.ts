@@ -1,4 +1,4 @@
-import {AppSettings, Expense, Income, Payday, RecurringRule, UnsortedPayment} from '../types/expense';
+import {AppSettings, Expense, Income, Payday, RecurringRule, Salary, UnsortedPayment} from '../types/expense';
 import {toLocalDateKey} from './formatters';
 import {billDay, daysInMonth, shiftMonth} from './months';
 
@@ -79,6 +79,8 @@ export function upcomingBills(
 }
 
 export interface Plan {
+  /** When this period's money started, as an ISO time. */
+  since: string;
   /** The day the money has to last until. */
   until: string;
   income: number;
@@ -92,6 +94,27 @@ export interface Plan {
   /** Negative when today has gone over. */
   safeToday: number;
   salaryDue: boolean;
+  /** True until the first salary, when "income" is a share of it. */
+  estimated: boolean;
+}
+
+/**
+ * What to count on until the first payday: an even share of a month's free money, plus the bills
+ * still to come.
+ */
+export function shareUntilPayday(
+  salary: Salary,
+  rules: RecurringRule[],
+  expenses: Expense[],
+  todayKey: string
+): number {
+  const until = paydayAfter(todayKey, salary.payday);
+  const start = paydayIn(shiftMonth(until.slice(0, 7), -1), salary.payday);
+  const total = (amounts: number[]) => amounts.reduce((sum, n) => sum + n, 0);
+  const monthlyBills = total(rules.filter((r) => r.active).map((r) => expectedAmount(r, expenses)));
+  const toCome = total(upcomingBills(rules, expenses, todayKey, until).map((b) => b.amount));
+  const free = Math.max(0, salary.amount - salary.savings - monthlyBills);
+  return Math.round((free * daysBetween(todayKey, until)) / daysBetween(start, until) + toCome);
 }
 
 interface PlanInput {
@@ -117,6 +140,7 @@ export function makePlan({
   let until: string;
   let income: number;
   let savings = 0;
+  let estimated = false;
 
   if (salary) {
     const last = [...incomes].sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
@@ -127,6 +151,7 @@ export function makePlan({
     since = last.timestamp;
     income = last.amount;
     if (last.kind === 'salary') savings = salary.savings;
+    estimated = last.kind === 'estimate';
   } else if (monthlyBudget) {
     const [y, m] = todayKey.split('-').map(Number);
     since = new Date(y, m - 1, 1).toISOString();
@@ -150,6 +175,7 @@ export function makePlan({
   const daysLeft = Math.max(1, daysBetween(todayKey, until));
 
   return {
+    since,
     until,
     income,
     savings,
@@ -162,6 +188,7 @@ export function makePlan({
     // Android repeats this sum in SafeToSpend.java for the widget.
     safeToday: (left + spentToday) / daysLeft - spentToday,
     salaryDue: salary !== null && todayKey >= until,
+    estimated,
   };
 }
 

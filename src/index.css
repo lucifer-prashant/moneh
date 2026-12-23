@@ -61,7 +61,17 @@
   }
 }
 
+@keyframes tile-in {
+  from {
+    transform: scale(0.92);
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .tile-in {
+    animation: tile-in 140ms ease-out;
+  }
+
   .sheet-in {
     animation: sheet-in 160ms ease-out;
   }

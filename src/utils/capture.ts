@@ -1,4 +1,11 @@
-import {Category, Expense, Payee, PaymentMethod, RecurringRule, UnsortedPayment} from '../types/expense';
+import {
+  Category,
+  Expense,
+  Payee,
+  PaymentMethod,
+  RecurringRule,
+  UnsortedPayment,
+} from '../types/expense';
 import {toLocalDateKey} from './formatters';
 import {billDay, shiftMonth} from './months';
 import {daysBetween} from './plan';
@@ -13,10 +20,12 @@ export type CaptureOp = {seq: number; id: string} & (
       card: boolean;
       at: number;
       categoryId?: string;
+      /** From the months before Gmail was connected. */
+      old?: boolean;
     }
   | {op: 'category'; categoryId: string}
   | {op: 'undo'}
-  | {op: 'autopay'; amount: number; payee: string; key: string; day: number}
+  | {op: 'autopay'; amount: number; payee: string; key: string; day: number; old?: boolean}
 );
 
 export interface CaptureState {
@@ -41,13 +50,15 @@ export const isCaptured = (expense: Expense) => expense.id.startsWith('cap_');
 export function tidyName(raw: string): string {
   const name = raw.replace(/^(mr|mrs|ms|miss|dr|shri|smt|m\/s)\.?\s+(?=\S)/i, '').trim();
   if (name !== name.toUpperCase() && name !== name.toLowerCase()) return name;
-  return name.toLowerCase().replace(/(^|[\s.&-])(\p{L})/gu, (_, gap, letter) => gap + letter.toUpperCase());
+  return name
+    .toLowerCase()
+    .replace(/(^|[\s.&-])(\p{L})/gu, (_, gap, letter) => gap + letter.toUpperCase());
 }
 
 export function rememberPayee(
   payees: Payee[],
   key: string,
-  patch: {name?: string; categoryId: string; amount: number}
+  patch: {name?: string; categoryId: string; amount: number},
 ): Payee[] {
   if (!key) return payees;
   const known = payees.find((p) => p.key === key);
@@ -73,8 +84,13 @@ function matchBill(rules: RecurringRule[], key: string): RecurringRule | undefin
   return (
     rules.find((r) => r.active && r.payeeKey === key) ??
     rules.find((r) => {
-      const title = r.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-      return r.active && !r.payeeKey && title.length >= 4 && ` ${nameOf(key)} `.includes(` ${title} `);
+      const title = r.title
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+      return (
+        r.active && !r.payeeKey && title.length >= 4 && ` ${nameOf(key)} `.includes(` ${title} `)
+      );
     })
   );
 }
@@ -84,17 +100,25 @@ function settledMonth(rule: RecurringRule, paidOn: string): string {
   const month = paidOn.slice(0, 7);
   const distance = (m: string) =>
     Math.abs(daysBetween(paidOn, `${m}-${String(billDay(rule.dayOfMonth, m)).padStart(2, '0')}`));
-  return [month, shiftMonth(month, 1), shiftMonth(month, -1)].sort((a, b) => distance(a) - distance(b))[0];
+  return [month, shiftMonth(month, 1), shiftMonth(month, -1)].sort(
+    (a, b) => distance(a) - distance(b),
+  )[0];
 }
 
-export function markSettled(rules: RecurringRule[], id: string, paidOn: string, key?: string): RecurringRule[] {
+export function markSettled(
+  rules: RecurringRule[],
+  id: string,
+  paidOn: string,
+  key?: string,
+): RecurringRule[] {
   return rules.map((r) => {
     if (r.id !== id) return r;
     const month = settledMonth(r, paidOn);
     return {
       ...r,
       payeeKey: key || r.payeeKey,
-      lastProcessedMonth: r.lastProcessedMonth && r.lastProcessedMonth > month ? r.lastProcessedMonth : month,
+      lastProcessedMonth:
+        r.lastProcessedMonth && r.lastProcessedMonth > month ? r.lastProcessedMonth : month,
     };
   });
 }
@@ -104,7 +128,7 @@ export function fileUnsorted(
   state: CaptureState,
   id: string,
   choice: {categoryId: string; amount?: number; name?: string; remember: boolean},
-  context: CaptureContext
+  context: CaptureContext,
 ): CaptureState {
   const item = state.unsorted.find((u) => u.id === id);
   const amount = item?.amount ?? choice.amount;
@@ -136,6 +160,22 @@ export function fileUnsorted(
   };
 }
 
+/** Files the other payments waiting from the same payee, except unusually large ones. */
+export function fileRest(
+  state: CaptureState,
+  key: string,
+  categoryId: string,
+  context: CaptureContext,
+): CaptureState {
+  const usual = state.payees.find((p) => p.key === key)?.max ?? 0;
+  return state.unsorted
+    .filter(
+      (u) =>
+        key && u.key === key && u.amount !== null && (u.amount <= 500 || u.amount <= usual * 3),
+    )
+    .reduce((next, u) => fileUnsorted(next, u.id, {categoryId, remember: true}, context), state);
+}
+
 /** Puts a captured expense back in the list to sort. */
 export function unfile(state: CaptureState, expense: Expense): CaptureState {
   return {
@@ -158,7 +198,7 @@ export function unfile(state: CaptureState, expense: Expense): CaptureState {
 function applyPayment(
   state: CaptureState,
   op: Extract<CaptureOp, {op: 'payment'}>,
-  context: CaptureContext
+  context: CaptureContext,
 ): CaptureState {
   const timestamp = new Date(op.at).toISOString();
   if (
@@ -183,7 +223,11 @@ function applyPayment(
       !isCaptured(e) &&
       !e.payeeKey &&
       e.amount === amount &&
-      Math.abs(new Date(e.timestamp).getTime() - op.at) <= SAME_PAYMENT_MS
+      (Math.abs(new Date(e.timestamp).getTime() - op.at) <= SAME_PAYMENT_MS ||
+        // Something typed in for an earlier day rarely has the right time.
+        (!!op.old &&
+          e.paymentMethodId !== 'pm_cash' &&
+          toLocalDateKey(e.timestamp) === toLocalDateKey(timestamp))),
   );
   if (typed) {
     const known = state.payees.some((p) => p.key === op.key);
@@ -210,14 +254,16 @@ function applyPayment(
       {...queued, expenses: queued.expenses.filter((e) => e.id !== autoId)},
       op.id,
       {categoryId: bill.categoryId, name: bill.title, remember: false},
-      context
+      context,
     );
     return {
       ...filed,
       expenses: filed.expenses.map((e) =>
-        e.id === capturedId(op.id) ? {...e, recurringRuleId: bill.id} : e
+        e.id === capturedId(op.id) ? {...e, recurringRuleId: bill.id} : e,
       ),
-      rules: markSettled(state.rules, bill.id, paidOn, op.key),
+      rules: markSettled(state.rules, bill.id, paidOn, op.key).map((r) =>
+        r.id === bill.id && !r.varies && !op.old ? {...r, amount} : r,
+      ),
     };
   }
 
@@ -229,7 +275,7 @@ function applyPayment(
 export function applyCaptures(
   start: CaptureState,
   ops: CaptureOp[],
-  context: CaptureContext
+  context: CaptureContext,
 ): CaptureState {
   return ops.reduce((state, op) => {
     const expense = state.expenses.find((e) => e.id === capturedId(op.id));
@@ -238,11 +284,12 @@ export function applyCaptures(
         return applyPayment(state, op, context);
       case 'category':
         if (!context.categories.some((c) => c.id === op.categoryId)) return state;
-        if (!expense) return fileUnsorted(state, op.id, {categoryId: op.categoryId, remember: true}, context);
+        if (!expense)
+          return fileUnsorted(state, op.id, {categoryId: op.categoryId, remember: true}, context);
         return {
           ...state,
           expenses: state.expenses.map((e) =>
-            e === expense ? {...e, categoryId: op.categoryId} : e
+            e === expense ? {...e, categoryId: op.categoryId} : e,
           ),
           payees: rememberPayee(state.payees, expense.payeeKey ?? '', {
             name: expense.note,
@@ -254,17 +301,20 @@ export function applyCaptures(
         return expense ? unfile(state, expense) : state;
       case 'autopay': {
         const existing = matchBill(state.rules, op.key);
+        // An old registration says nothing about today's price.
+        if (existing && op.old) return state;
         if (existing) {
           return {
             ...state,
             rules: state.rules.map((r) =>
-              r === existing ? {...r, amount: op.amount, dayOfMonth: op.day, payeeKey: op.key} : r
+              r === existing ? {...r, amount: op.amount, dayOfMonth: op.day, payeeKey: op.key} : r,
             ),
           };
         }
         const today = toLocalDateKey(context.now);
         const category =
-          context.categories.find((c) => c.id === 'cat_subs' && !c.archived) ?? context.categories[0];
+          context.categories.find((c) => c.id === 'cat_subs' && !c.archived) ??
+          context.categories[0];
         return {
           ...state,
           rules: [

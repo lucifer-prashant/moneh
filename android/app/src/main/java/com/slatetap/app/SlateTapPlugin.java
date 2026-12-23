@@ -79,6 +79,9 @@ public class SlateTapPlugin extends Plugin {
                 .put("account", GmailReader.account(context))
                 .put("needsSignIn", GmailReader.prefs(context).getBoolean("needsSignIn", false))
                 .put("unreadable", GmailReader.unreadable(context))
+                .put("backfill", GmailReader.prefs(context).getString("backfill", ""))
+                .put("backfillRead", GmailReader.prefs(context).getInt("backfillRead", 0))
+                .put("backfillTotal", GmailReader.prefs(context).getInt("backfillTotal", 0))
                 .put("error", GmailReader.prefs(context).getString("error", ""))
                 .put("checked", GmailReader.prefs(context).getLong("checked", 0) * 1000)
         );
@@ -178,6 +181,12 @@ public class SlateTapPlugin extends Plugin {
     @PluginMethod
     public void checkMail(PluginCall call) {
         MailWorker.checkNow(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void backfill(PluginCall call) {
+        MailWorker.backfill(getContext());
         call.resolve();
     }
 

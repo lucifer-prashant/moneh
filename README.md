@@ -28,6 +28,7 @@ Release builds are signed only if `android/keystore.properties` exists, with `st
 The app reads Gmail straight from the phone, with read-only access and no server in between. All of it is in two files:
 
 - `GmailReader.java` asks Gmail only for new mail from `alerts@hdfcbank.bank.in`, checks the exact sender again, and keeps a list of every email it opened. The list is in Settings.
+- Older mail stays closed unless you tap "Add the last 4 months", which reads it once.
 - `PaymentParser.java` picks out the amount, payee, date and reference number with regular expressions.
 
 Google has to know the app before anyone can sign in. In Google Cloud, set up the project's Google Auth Platform, enable the Gmail API, and register an Android app with package `com.slatetap.app` and the SHA-1 of the signing key (`apksigner verify --print-certs app-release.apk`). There is no client ID or secret in the code.

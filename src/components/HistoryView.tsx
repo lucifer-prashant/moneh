@@ -1,15 +1,36 @@
 import React, {useMemo, useState} from 'react';
 import {ChevronRight, Search, SlidersHorizontal, X} from 'lucide-react';
-import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
-import {formatCurrency, formatDateFriendly, formatTimeShort, toLocalDateKey} from '../utils/formatters';
+import {AppSettings, Category, Expense, Payee, PaymentMethod} from '../types/expense';
+import {
+  formatCurrency,
+  formatDateFriendly,
+  formatTimeShort,
+  toLocalDateKey,
+  WEEKDAYS,
+} from '../utils/formatters';
+import {payeeId, payeeName} from '../utils/insights';
 import {daysInMonth, monthLabel} from '../utils/months';
 import {ExpenseSheet} from './ExpenseSheet';
-import {CategoryIcon, CategoryPicker, Field, fieldClass, PaymentPicker, primaryButton, quietButton, Sheet} from './ui';
+import {SwipeRow} from './SwipeRow';
+import {
+  CategoryIcon,
+  CategoryPicker,
+  Field,
+  fieldClass,
+  PaymentPicker,
+  primaryButton,
+  quietButton,
+  Sheet,
+} from './ui';
 
 export interface HistoryFilter {
   text: string;
   categoryId: string;
   paymentMethodId: string;
+  /** A payee's name in lower case. */
+  payee: string;
+  /** "0" for Sunday to "6", or empty. */
+  weekday: string;
   /** YYYY-MM-DD, or empty for no limit. */
   from: string;
   to: string;
@@ -19,6 +40,8 @@ export const NO_FILTER: HistoryFilter = {
   text: '',
   categoryId: '',
   paymentMethodId: '',
+  payee: '',
+  weekday: '',
   from: '',
   to: '',
 };
@@ -30,6 +53,7 @@ interface HistoryViewProps {
   categories: Category[];
   paymentMethods: PaymentMethod[];
   tags: string[];
+  payees: Payee[];
   settings: AppSettings;
   unsortedCount: number;
   onSort: () => void;
@@ -44,6 +68,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   categories,
   paymentMethods,
   tags,
+  payees,
   settings,
   unsortedCount,
   onSort,
@@ -53,13 +78,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onDelete,
 }) => {
   const [editing, setEditing] = useState<Expense | null>(null);
+  const [swipedId, setSwipedId] = useState<string | null>(null);
   const [showFilter, setShowFilter] = useState(false);
   const [shown, setShown] = useState(PAGE);
 
   const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   const paymentById = useMemo(
     () => new Map(paymentMethods.map((p) => [p.id, p])),
-    [paymentMethods]
+    [paymentMethods],
   );
 
   const matches = useMemo(() => {
@@ -71,6 +97,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         if (filter.to && day > filter.to) return false;
         if (filter.categoryId && e.categoryId !== filter.categoryId) return false;
         if (filter.paymentMethodId && e.paymentMethodId !== filter.paymentMethodId) return false;
+        if (filter.payee && payeeId(e, payees) !== filter.payee) return false;
+        if (filter.weekday && new Date(e.timestamp).getDay() !== Number(filter.weekday))
+          return false;
         if (!text) return true;
         return [
           e.note,
@@ -81,7 +110,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         ].some((value) => value?.toLowerCase().includes(text));
       })
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [expenses, filter, categoryById, paymentById]);
+  }, [expenses, payees, filter, categoryById, paymentById]);
 
   const days = useMemo(() => {
     const totals = new Map<string, number>();
@@ -103,14 +132,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const active = [
     filter.categoryId && categoryById.get(filter.categoryId)?.name,
     filter.paymentMethodId && paymentById.get(filter.paymentMethodId)?.name,
+    filter.payee && (matches[0] ? payeeName(matches[0], payees) : filter.payee),
+    filter.weekday && `${WEEKDAYS[Number(filter.weekday)]}s`,
     (filter.from || filter.to) &&
       (wholeMonth
         ? monthLabel(filter.from.slice(0, 7))
         : filter.from === filter.to
           ? formatDateFriendly(filter.from)
           : `${filter.from ? formatDateFriendly(filter.from) : 'Start'} to ${
-            filter.to ? formatDateFriendly(filter.to) : 'now'
-          }`),
+              filter.to ? formatDateFriendly(filter.to) : 'now'
+            }`),
   ].filter(Boolean);
   const narrowed = active.length > 0 || filter.text !== '';
 
@@ -144,7 +175,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               <span className="num font-semibold text-white">
                 {formatCurrency(
                   matches.reduce((sum, e) => sum + e.amount, 0),
-                  settings
+                  settings,
                 )}
               </span>
               {active.length > 0 && ` · ${active.join(', ')}`}
@@ -190,30 +221,40 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               const name = category?.name ?? 'Uncategorized';
               return (
                 <li key={e.id}>
-                  <button
-                    type="button"
-                    onClick={() => setEditing(e)}
-                    className="flex min-h-[60px] w-full items-center gap-3 rounded-xl text-left active:bg-[#0C0E12]"
+                  <SwipeRow
+                    name={e.note || name}
+                    open={swipedId === e.id}
+                    onOpenChange={(open) => setSwipedId(open ? e.id : null)}
+                    onTap={() => setEditing(e)}
+                    onDelete={() => {
+                      setSwipedId(null);
+                      onDelete(e.id);
+                    }}
                   >
-                    <CategoryIcon category={category} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-base text-slate-100">
-                        {e.note || name}
+                    <button
+                      type="button"
+                      className="flex min-h-[60px] w-full items-center gap-3 rounded-xl text-left active:bg-[#0C0E12]"
+                    >
+                      <CategoryIcon category={category} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-base text-slate-100">
+                          {e.note || name}
+                        </span>
+                        <span className="block truncate text-[13px] text-slate-500">
+                          {[
+                            e.note && name,
+                            paymentById.get(e.paymentMethodId)?.name,
+                            formatTimeShort(e.timestamp),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
                       </span>
-                      <span className="block truncate text-[13px] text-slate-500">
-                        {[
-                          e.note && name,
-                          paymentById.get(e.paymentMethodId)?.name,
-                          formatTimeShort(e.timestamp),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
+                      <span className="num text-lg text-white">
+                        {formatCurrency(e.amount, settings)}
                       </span>
-                    </span>
-                    <span className="num text-lg text-white">
-                      {formatCurrency(e.amount, settings)}
-                    </span>
-                  </button>
+                    </button>
+                  </SwipeRow>
                 </li>
               );
             })}

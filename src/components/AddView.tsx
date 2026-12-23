@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {Check, ChevronRight, Delete, Pencil, Settings} from 'lucide-react';
+import {Check, ChevronDown, ChevronRight, Delete, LayoutGrid, Pencil, Settings} from 'lucide-react';
 import {ThresholdNotice} from '../hooks/useExpenseStore';
-import {AppSettings, Category, PaymentMethod} from '../types/expense';
+import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
 import {
   formatCurrency,
   formatDateFriendly,
@@ -9,11 +9,15 @@ import {
   toDatetimeLocalInput,
   toLocalDateKey,
 } from '../utils/formatters';
+import {byUse} from '../utils/insights';
 import {Plan} from '../utils/plan';
 import {DynamicIcon} from './IconPicker';
-import {Chip, Field, fieldClass, primaryButton, Sheet, TagPicker} from './ui';
+import {Field, fieldClass, primaryButton, Sheet, TagPicker} from './ui';
 
 interface AddViewProps {
+  /** Only used to put the most used categories first. */
+  expenses: Expense[];
+  todayKey: string;
   categories: Category[];
   paymentMethods: PaymentMethod[];
   tags: string[];
@@ -31,12 +35,16 @@ interface AddViewProps {
     timestamp: string;
     tags: string[];
     note: string;
-  }) => {crossedAlerts: ThresholdNotice[]};
+  }) => {crossedAlerts: ThresholdNotice[]; headsUp: string | null};
+  onPaymentMethodChange: (id: string) => void;
   onUndo: () => void;
   onOpenToday: () => void;
   onOpenPlan: () => void;
   onOpenSettings: () => void;
 }
+
+/** Categories on the home screen. The rest are behind More, so the page never fills up. */
+const SHORTCUTS = 3;
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'BACK'];
 
@@ -56,7 +64,44 @@ function formatTyped(typed: string, settings: AppSettings): string {
   return decimals === undefined ? grouped : `${grouped}.${decimals}`;
 }
 
+const rank = (ranking: string[], id: string) =>
+  ranking.includes(id) ? ranking.indexOf(id) : ranking.length;
+
+const CategoryTile: React.FC<{category: Category; selected: boolean; onTap: () => void}> = ({
+  category,
+  selected,
+  onTap,
+}) => (
+  <button
+    type="button"
+    aria-pressed={selected}
+    onClick={onTap}
+    className={`flex h-[72px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl px-1 text-xs font-medium leading-tight ${
+      selected ? 'tile-in text-white' : 'bg-[#14181F] text-slate-200'
+    }`}
+    style={
+      selected
+        ? {
+            backgroundColor: `${category.colorHex}40`,
+            boxShadow: `inset 0 0 0 2.5px ${category.colorHex}`,
+          }
+        : undefined
+    }
+  >
+    {selected ? (
+      <Check className="h-6 w-6" strokeWidth={3.5} style={{color: category.colorHex}} />
+    ) : (
+      <span style={{color: category.colorHex}}>
+        <DynamicIcon name={category.iconKey} className="h-6 w-6" />
+      </span>
+    )}
+    <span className="line-clamp-2 w-full break-words text-center">{category.name}</span>
+  </button>
+);
+
 export const AddView: React.FC<AddViewProps> = ({
+  expenses,
+  todayKey,
   categories,
   paymentMethods,
   tags,
@@ -66,24 +111,36 @@ export const AddView: React.FC<AddViewProps> = ({
   notice,
   historyLocked,
   onSave,
+  onPaymentMethodChange,
   onUndo,
   onOpenToday,
   onOpenPlan,
   onOpenSettings,
 }) => {
   const [typed, setTyped] = useState('0');
-  const [paymentId, setPaymentId] = useState(settings.defaultPaymentMethodId);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [open, setOpen] = useState<'more' | 'payment' | null>(null);
+  // Worked out once per visit, so the buttons do not swap places while you use them.
+  const [ranking] = useState(() => byUse(categories, expenses, todayKey).map((c) => c.id));
   const [customTime, setCustomTime] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [showDetails, setShowDetails] = useState(false);
   const [needsAmount, setNeedsAmount] = useState(false);
-  const [saved, setSaved] = useState<{text: string; alerts: ThresholdNotice[]} | null>(null);
+  const [saved, setSaved] = useState<{
+    text: string;
+    alerts: ThresholdNotice[];
+    headsUp: string | null;
+  } | null>(null);
 
   const amount = parseFloat(typed) || 0;
-  const activePaymentId = paymentMethods.some((p) => p.id === paymentId)
-    ? paymentId
-    : (paymentMethods[0]?.id ?? '');
+  const payment =
+    paymentMethods.find((p) => p.id === settings.defaultPaymentMethodId) ?? paymentMethods[0];
+  const ranked = [...categories].sort((a, b) => rank(ranking, a.id) - rank(ranking, b.id));
+  const shortcuts = ranked.slice(0, SHORTCUTS);
+  // One picked from More takes the last place, so you can see it and tap it again.
+  const selected = categories.find((c) => c.id === selectedId);
+  if (selected && !shortcuts.includes(selected)) shortcuts[SHORTCUTS - 1] = selected;
 
   useEffect(() => {
     if (!saved) return;
@@ -98,23 +155,36 @@ export const AddView: React.FC<AddViewProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showDetails) return;
+      if (showDetails || open) return;
       if (/^[0-9.]$/.test(e.key)) press(e.key);
       else if (e.key === 'Backspace') press('BACK');
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [press, showDetails]);
+  }, [press, showDetails, open]);
 
-  const save = (category: Category) => {
+  /** The first tap selects, and the second one saves. */
+  const tap = (category: Category) => {
+    if (category.id !== selectedId) {
+      setSelectedId(category.id);
+      setNeedsAmount(false);
+      setSaved(null);
+      if (settings.hapticsEnabled) navigator.vibrate?.(8);
+      return;
+    }
+    setOpen(null);
     if (amount <= 0) {
       setNeedsAmount(true);
       return;
     }
-    const {crossedAlerts} = onSave({
+    save(category);
+  };
+
+  const save = (category: Category) => {
+    const {crossedAlerts, headsUp} = onSave({
       amount,
       categoryId: category.id,
-      paymentMethodId: activePaymentId,
+      paymentMethodId: payment?.id ?? '',
       timestamp: customTime ?? new Date().toISOString(),
       tags: selectedTags,
       note,
@@ -122,9 +192,12 @@ export const AddView: React.FC<AddViewProps> = ({
     if (settings.hapticsEnabled) navigator.vibrate?.(18);
     setSaved({
       text: `${formatCurrency(amount, settings)} in ${category.name}`,
-      alerts: crossedAlerts,
+      // A past expense must not show through the lock.
+      alerts: historyLocked ? [] : crossedAlerts,
+      headsUp: historyLocked ? null : headsUp,
     });
     setTyped('0');
+    setSelectedId(null);
     setNote('');
     setSelectedTags([]);
     setCustomTime(null);
@@ -138,20 +211,39 @@ export const AddView: React.FC<AddViewProps> = ({
 
   return (
     <div className="flex min-h-full flex-col px-4 pt-2 pb-3">
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setShowDetails(true)}
-          className="inline-flex min-h-[44px] min-w-0 items-center gap-2 rounded-full bg-[#14181F] px-4 text-sm text-slate-300"
-        >
-          <Pencil className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-          <span className="truncate">{hasDetails ? details : 'Now · Add note'}</span>
-        </button>
+      <div className="flex min-h-[44px] items-center justify-between gap-2">
+        {historyLocked ? (
+          <span />
+        ) : (
+          <button
+            type="button"
+            onClick={plan ? onOpenPlan : onOpenToday}
+            className="min-h-[44px] text-left text-sm text-slate-400"
+          >
+            {plan ? (
+              <>
+                <span
+                  className={`num text-lg font-semibold ${plan.safeToday < 0 ? 'text-rose-300' : 'text-emerald-300'}`}
+                >
+                  {formatCurrency(Math.floor(Math.abs(plan.safeToday)), settings)}
+                </span>{' '}
+                {plan.safeToday < 0 ? 'over for today' : 'safe to spend today'}
+              </>
+            ) : (
+              <>
+                <span className="num text-lg font-semibold text-slate-100">
+                  {formatCurrency(spentToday, settings)}
+                </span>{' '}
+                spent today
+              </>
+            )}
+          </button>
+        )}
         <button
           type="button"
           aria-label="Settings"
           onClick={onOpenSettings}
-          className="flex h-11 w-11 shrink-0 items-center justify-center text-slate-400"
+          className="-mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-slate-400"
         >
           <Settings className="h-5 w-5" />
         </button>
@@ -168,7 +260,7 @@ export const AddView: React.FC<AddViewProps> = ({
         </button>
       )}
 
-      <div className="flex min-h-[108px] flex-1 flex-col items-center justify-center">
+      <div className="flex min-h-[124px] flex-1 flex-col items-center justify-center pt-4">
         <div
           className={`num flex items-baseline gap-1 font-semibold leading-none ${
             typed.length > 7 ? 'text-5xl' : 'text-7xl'
@@ -190,47 +282,26 @@ export const AddView: React.FC<AddViewProps> = ({
         <div className="flex min-h-[40px] items-center text-sm" role="status">
           {needsAmount ? (
             <span className="text-amber-300">Type an amount first</span>
-          ) : saved ? (
-            <span className="flex items-center gap-1.5 text-emerald-300">
-              <Check className="h-4 w-4 shrink-0" />
-              {saved.text}
-              <button
-                type="button"
-                onClick={() => {
-                  onUndo();
-                  setSaved(null);
-                }}
-                className="min-h-[40px] px-2 font-semibold text-white underline underline-offset-4"
-              >
-                Undo
-              </button>
-            </span>
           ) : (
-            !historyLocked && (
-              <button
-                type="button"
-                onClick={plan ? onOpenPlan : onOpenToday}
-                className="min-h-[40px] text-slate-400"
-              >
-                {plan ? (
-                  <>
-                    <span
-                      className={`num text-base font-semibold ${plan.safeToday < 0 ? 'text-rose-300' : 'text-emerald-300'}`}
-                    >
-                      {formatCurrency(Math.floor(Math.abs(plan.safeToday)), settings)}
-                    </span>{' '}
-                    {plan.safeToday < 0 ? 'over for today' : 'safe to spend today'}
-                  </>
-                ) : (
-                  <>
-                    <span className="num text-slate-100">{formatCurrency(spentToday, settings)}</span>{' '}
-                    today
-                  </>
-                )}
-              </button>
+            saved && (
+              <span className="flex items-center gap-1.5 text-emerald-300">
+                <Check className="h-4 w-4 shrink-0" />
+                {saved.text}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUndo();
+                    setSaved(null);
+                  }}
+                  className="min-h-[40px] px-2 font-semibold text-white underline underline-offset-4"
+                >
+                  Undo
+                </button>
+              </span>
             )
           )}
         </div>
+        {saved?.headsUp && <p className="text-center text-sm text-amber-300">{saved.headsUp}</p>}
         {saved?.alerts.map((a) => (
           <p
             key={a.label}
@@ -241,45 +312,98 @@ export const AddView: React.FC<AddViewProps> = ({
         ))}
       </div>
 
-      <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4">
-        {paymentMethods.map((p) => (
-          <Chip key={p.id} active={p.id === activePaymentId} onClick={() => setPaymentId(p.id)}>
-            {p.name}
-          </Chip>
-        ))}
+      <div className="flex justify-center gap-2">
+        <button
+          type="button"
+          aria-label={`Paid with ${payment?.name ?? 'nothing'}`}
+          onClick={() => setOpen('payment')}
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-[#14181F] px-4 text-sm text-slate-200"
+        >
+          {payment?.name}
+          <ChevronDown className="h-4 w-4 text-slate-400" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowDetails(true)}
+          className="inline-flex min-h-[44px] min-w-0 items-center gap-2 rounded-full bg-[#14181F] px-4 text-sm text-slate-200"
+        >
+          <Pencil className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span className="truncate">{hasDetails ? details : 'Add note'}</span>
+        </button>
       </div>
 
-      <div className="mt-2 grid grid-cols-3">
+      <div className="mt-3 grid grid-cols-3">
         {KEYS.map((k) => (
           <button
             key={k}
             type="button"
             onClick={() => press(k)}
             aria-label={k === 'BACK' ? 'Backspace' : k}
-            className="num flex h-[52px] items-center justify-center rounded-2xl text-[28px] font-medium text-slate-100 active:bg-[#14181F]"
+            className="num flex h-[60px] items-center justify-center rounded-2xl text-[30px] font-medium text-slate-100 active:bg-[#14181F]"
           >
             {k === 'BACK' ? <Delete className="h-6 w-6 text-slate-400" /> : k}
           </button>
         ))}
       </div>
 
-      <div className="mt-2 grid grid-cols-3 gap-2">
-        {categories.map((c) => (
-          <button
+      <div className="mt-3 grid grid-cols-4 gap-2">
+        {shortcuts.map((c) => (
+          <CategoryTile
             key={c.id}
-            type="button"
-            onClick={() => save(c)}
-            className={`flex h-14 flex-col items-center justify-center gap-1 rounded-xl px-1.5 text-[13px] font-medium leading-none transition-colors active:bg-emerald-500 active:text-black ${
-              amount > 0 ? 'bg-[#1A2029] text-white' : 'bg-[#0C0E12] text-slate-400'
-            }`}
-          >
-            <span style={{color: c.colorHex}}>
-              <DynamicIcon name={c.iconKey} className="h-[18px] w-[18px]" />
-            </span>
-            <span className="w-full truncate text-center leading-tight">{c.name}</span>
-          </button>
+            category={c}
+            selected={c.id === selectedId}
+            onTap={() => tap(c)}
+          />
         ))}
+        {categories.length > SHORTCUTS && (
+          <button
+            type="button"
+            onClick={() => setOpen('more')}
+            className="flex h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl text-[13px] font-medium text-slate-400"
+          >
+            <LayoutGrid className="h-6 w-6" />
+            More
+          </button>
+        )}
       </div>
+
+      {open === 'more' && (
+        <Sheet title="Category" onClose={() => setOpen(null)}>
+          <div className="grid grid-cols-3 gap-2">
+            {ranked.map((c) => (
+              <CategoryTile
+                key={c.id}
+                category={c}
+                selected={c.id === selectedId}
+                onTap={() => tap(c)}
+              />
+            ))}
+          </div>
+        </Sheet>
+      )}
+
+      {open === 'payment' && (
+        <Sheet title="Paid with" onClose={() => setOpen(null)}>
+          <ul>
+            {paymentMethods.map((p) => (
+              <li key={p.id}>
+                <button
+                  type="button"
+                  aria-pressed={p.id === payment?.id}
+                  onClick={() => {
+                    onPaymentMethodChange(p.id);
+                    setOpen(null);
+                  }}
+                  className="flex min-h-[56px] w-full items-center justify-between text-left text-base"
+                >
+                  {p.name}
+                  {p.id === payment?.id && <Check className="h-5 w-5 text-emerald-400" />}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Sheet>
+      )}
 
       {showDetails && (
         <Sheet title="Details" onClose={() => setShowDetails(false)}>
