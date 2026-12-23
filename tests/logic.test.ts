@@ -4,6 +4,8 @@ import {paydayIn, makePlan, periodRange, expectedAmount, upcomingBills, shareUnt
 import {makeInsights, spanRange} from '../src/utils/insights';
 import {findHeadsUps} from '../src/utils/headsUp';
 import {applyCaptures, fileKnown, fileRest, fileUnsorted, CaptureState} from '../src/utils/capture';
+import {findBill, joinSplit, leftOver, splitExpense} from '../src/utils/split';
+import {categoryPace} from '../src/utils/headsUp';
 import {moveInstamart} from '../src/utils/corrections';
 import {findDuplicates, findPayee, joinPayees, mergePayees, rememberPayee, samePayee, separatePayee, shopName, tidyName} from '../src/utils/payees';
 const cats:any=[{id:'cat_food',name:'Food',order:0},{id:'cat_chai',name:'Chai',order:1},{id:'cat_subs',name:'Subs',order:2}];
@@ -236,4 +238,71 @@ test('Instamart moves to groceries, and Swiggy stays', () => {
   const {moved, payees} = moveInstamart(es, instamart);
   expect(moved.map((e) => e.id)).toEqual(['1', '2', '3']);
   expect(payees.map((p) => [p.name, p.categoryId])).toEqual([['Swiggy Instamart', 'cat_groceries'], ['Swiggy', 'cat_food'], ['Zomato', 'cat_food']]);
+});
+
+const transfer = exp({id: 'cap_77', amount: 5000, note: 'Self', payeeKey: 'self demo|', timestamp: at(2026, 12, 3)});
+const apply = (es: any[], c: any) => [...c.added, ...es.filter((e) => !c.removed.includes(e))];
+test('a split payment becomes one expense for each part', () => {
+  const drafts = [{amount: 3200, note: 'SIP', categoryId: 'cat_subs'}, {amount: 1600.1, note: 'Rent', categoryId: 'cat_chai'}];
+  expect(leftOver(5000, [3200, 1600.1])).toBe(199.9);
+  expect(leftOver(0.3, [0.1, 0.2])).toBe(0);
+  const c = splitExpense([transfer], [], transfer, drafts, now);
+  const es = apply([transfer], c);
+  expect(es.map((e) => [e.id, e.amount, e.categoryId, e.split.amount])).toEqual([['cap_77', 3200, 'cat_subs', 5000], ['cap_77_2', 1600.1, 'cat_chai', 5000]]);
+  // The email is not added again, and a late choice from its notification changes nothing.
+  const s = {...empty, expenses: es};
+  expect(applyCaptures(s, [pay(1, '77', 5000), {seq: 2, id: '77', op: 'category', categoryId: 'cat_food'}], ctx)).toEqual(s);
+  const back = applyCaptures(s, [{seq: 3, id: '77', op: 'undo'}], ctx);
+  expect(back.expenses).toEqual([]);
+  expect(back.unsorted[0]).toMatchObject({id: '77', amount: 5000, key: 'self demo|'});
+  // Drop the first part and add another.
+  const again = apply(es, splitExpense(es, [], es[1], [{id: 'cap_77_2', amount: 1600, note: 'Rent', categoryId: 'cat_chai'}, {amount: 3400, note: 'SIP', categoryId: 'cat_subs'}], now));
+  expect(again.map((e) => [e.id, e.amount])).toEqual([['cap_77_2', 1600], ['cap_77', 3400]]);
+});
+test('a part that pays a bill does not count twice', () => {
+  const rent = rule({title: 'Rent', amount: 1600, categoryId: 'cat_chai', dayOfMonth: 1, autoLog: true, lastProcessedMonth: '2026-12'});
+  const logged = exp({id: 'exp_rec_r_2026-12', amount: 1600, categoryId: 'cat_chai', recurringRuleId: 'r', timestamp: at(2026, 12, 1)});
+  const nov = exp({id: 'exp_rec_r_2026-11', amount: 1600, recurringRuleId: 'r', timestamp: at(2026, 11, 1)});
+  const part = {amount: 1600, note: 'My rent', categoryId: 'cat_chai'};
+  const on = (day: number) => ({...transfer, timestamp: at(2026, 12, day)});
+  const months = (es: any[], day: number) => findBill([on(day), ...es], [rent], on(day), part)?.months.map((m) => [m.month, m.replaces.length]);
+  expect(months([logged, nov], 3)).toEqual([['2026-12', 1]]);
+  // Midway through the month it is probably this month's, and just before the 1st the next one's.
+  expect(months([logged, nov], 20)).toEqual([['2026-12', 1], ['2027-01', 0]]);
+  expect(months([logged, nov], 28)).toEqual([['2027-01', 0], ['2026-12', 1]]);
+  // Paid by another email already.
+  expect(months([{...logged, id: 'cap_5'}], 3)).toBeUndefined();
+  expect(findBill([transfer], [rent], transfer, {...part, note: 'x', amount: 1})).toBeUndefined();
+
+  const t = on(20);
+  const es = [t, logged, nov];
+  const c = splitExpense(es, [rent], t, [{...part, billMonth: '2026-12'}, {amount: 3400, note: 'SIP', categoryId: 'cat_subs'}], now);
+  const after = apply(es, c);
+  expect(after.filter((e) => e.recurringRuleId === 'r').map((e) => e.id)).toEqual(['cap_77', nov.id]);
+  // Undoing the split later brings back what it replaced.
+  const u = joinSplit(after, c.rules, after[1], now);
+  expect(apply(after, u).map((e) => [e.id, e.amount]).sort()).toEqual([[t.id, 5000], [nov.id, 1600], [logged.id, 1600]]);
+  expect(u.rules[0].lastProcessedMonth).toBe('2026-12');
+  // So does changing your mind about the bill.
+  const no = splitExpense(after, c.rules, after[0], [{...part, id: 'cap_77'}, {amount: 3400, note: 'SIP', categoryId: 'cat_subs', id: 'cap_77_2'}], now);
+  expect(apply(after, no).filter((e) => e.recurringRuleId === 'r').map((e) => e.id).sort()).toEqual([nov.id, logged.id]);
+
+  // Not settled yet: it is settled now, and due again once undone.
+  const due = {...rent, autoLog: false, lastProcessedMonth: '2026-11'};
+  const s = splitExpense([t], [due], t, [{...part, billMonth: '2026-12'}], now);
+  expect(s.rules[0].lastProcessedMonth).toBe('2026-12');
+  expect(joinSplit(s.added, s.rules, s.added[0], now).rules[0].lastProcessedMonth).toBe('2026-11');
+});
+test('alerts count each part under its own category', () => {
+  const es = [exp({amount: 600, categoryId: 'cat_chai', timestamp: at(2026, 11, 1)}), transfer];
+  const c = splitExpense(es, [], transfer, [{amount: 1000, note: '', categoryId: 'cat_chai'}, {amount: 4000, note: '', categoryId: 'cat_subs'}], now);
+  const pace = categoryPace(apply(es, c), cats, settings({salary: null}), [], '2026-12-23');
+  expect(pace.find((p) => p.category.id === 'cat_chai')).toMatchObject({spent: 1000, last: 600});
+});
+test('an email for a payment you typed and split is linked to it', () => {
+  const typed = exp({id: 'exp_1', amount: 5000, note: 'Self', timestamp: at(2026, 12, 23)});
+  const es = apply([typed], splitExpense([typed], [], typed, [{amount: 3000, note: 'A', categoryId: 'cat_food'}, {amount: 2000, note: 'B', categoryId: 'cat_chai'}], now));
+  const s = applyCaptures({...empty, expenses: es}, [pay(1, '88', 5000)], ctx);
+  expect([s.expenses.length, s.unsorted.length, s.payees.length]).toEqual([2, 0, 0]);
+  expect(s.expenses.map((e) => e.split?.payeeKey)).toEqual(['asha demo|demo@okbank', 'asha demo|demo@okbank']);
 });

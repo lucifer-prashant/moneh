@@ -424,6 +424,9 @@ export default function App() {
               onSort={() => setSheet('sort')}
               onUpdate={updateExpense}
               onDelete={store.deleteExpense}
+              rules={recurringRules}
+              onSplit={store.splitInParts}
+              onJoinParts={store.joinParts}
             />
           ) : tab === 'month' ? (
             <InsightsView

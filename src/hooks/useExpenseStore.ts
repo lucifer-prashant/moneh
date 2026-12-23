@@ -38,6 +38,7 @@ import {
 import {toLocalDateKey, toLocalMonthKey} from '../utils/formatters';
 import {billDay} from '../utils/months';
 import {moveInstamart} from '../utils/corrections';
+import {joinSplit, PartDraft, SplitChange, splitExpense} from '../utils/split';
 import {persist} from '../utils/platform';
 
 const KEYS = {
@@ -70,12 +71,12 @@ export interface ThresholdNotice {
 }
 
 export interface UndoState {
-  type: 'added' | 'deleted' | 'dismissed' | 'recategorized';
+  type: 'added' | 'deleted' | 'dismissed' | 'recategorized' | 'split';
   label: string;
   /** Added or deleted. When one tap filed several payments, all of them. */
   expenses?: Expense[];
   dismissed?: UnsortedPayment[];
-  /** Before their category changed. */
+  /** Before their category changed, or before a split. */
   before?: {expenses: Expense[]; rules: RecurringRule[]; payees: Payee[]};
   /** What was remembered before a payment was sorted, so that undo forgets the wrong choice. */
   payees?: Payee[];
@@ -510,10 +511,53 @@ export function useExpenseStore() {
     [expenses, settings.currencySymbol]
   );
 
+  const applySplit = useCallback((change: SplitChange, label: string) => {
+    const {rules, payees} = latest.current;
+    const removed = new Set(change.removed.map((e) => e.id));
+    setExpenses((prev) => [...change.added, ...prev.filter((e) => !removed.has(e.id))]);
+    setRecurringRules(change.rules);
+    setUndoState({
+      type: 'split',
+      expenses: change.added,
+      before: {expenses: change.removed, rules, payees},
+      label,
+    });
+  }, []);
+
+  const splitInParts = useCallback(
+    (expense: Expense, parts: PartDraft[]) => {
+      const {expenses, rules} = latest.current;
+      applySplit(
+        splitExpense(expenses, rules, expense, parts, new Date()),
+        parts.length === 1
+          ? `${settings.currencySymbol}${parts[0].amount} is your share`
+          : `Split into ${parts.length} parts`
+      );
+    },
+    [applySplit, settings.currencySymbol]
+  );
+
+  /** Turns the parts back into the payment they came from. */
+  const joinParts = useCallback(
+    (part: Expense) => {
+      if (!part.split) return;
+      const {expenses, rules} = latest.current;
+      applySplit(joinSplit(expenses, rules, part, new Date()), 'Split undone');
+    },
+    [applySplit]
+  );
+
   const performUndo = useCallback(() => {
     if (!undoState) return;
     const {type, expenses: touched = [], dismissed = [], before} = undoState;
-    if (type === 'dismissed') {
+    if (type === 'split') {
+      const added = new Set(touched.map((e) => e.id));
+      const settled = new Map(before?.rules.map((r) => [r.id, r.lastProcessedMonth]));
+      setExpenses((prev) => [...(before?.expenses ?? []), ...prev.filter((e) => !added.has(e.id))]);
+      setRecurringRules((prev) =>
+        prev.map((r) => (settled.has(r.id) ? {...r, lastProcessedMonth: settled.get(r.id)} : r))
+      );
+    } else if (type === 'dismissed') {
       setUnsorted((prev) => [...dismissed, ...prev]);
     } else if (type === 'recategorized') {
       const category = new Map(
@@ -748,6 +792,8 @@ export function useExpenseStore() {
     addExpense,
     updateExpense,
     deleteExpense,
+    splitInParts,
+    joinParts,
     performUndo,
     dismissUndo,
     saveCategory,

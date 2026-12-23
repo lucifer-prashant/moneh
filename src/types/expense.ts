@@ -18,6 +18,16 @@ export interface PaymentMethod {
   archived: boolean;
 }
 
+/** The whole payment, kept on each of its parts. */
+export interface SplitInfo {
+  id: string;
+  amount: number;
+  note: string;
+  categoryId: string;
+  payeeKey?: string;
+  recurringRuleId?: string;
+}
+
 export interface Expense {
   id: string;
   amount: number;
@@ -29,6 +39,12 @@ export interface Expense {
   recurringRuleId?: string;
   /** Set on payments read from the bank's emails. */
   payeeKey?: string;
+  /** Set on a part of a split payment. */
+  split?: SplitInfo;
+  /** YYYY-MM of the bill this part pays. */
+  billMonth?: string;
+  /** Entries the app or you had added for that bill, which this part stands in for. */
+  replaced?: Expense[];
   createdAt: string;
   updatedAt: string;
 }

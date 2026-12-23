@@ -1,7 +1,8 @@
 import React, {useState} from 'react';
-import {Trash2} from 'lucide-react';
+import {ChevronRight, Trash2} from 'lucide-react';
 import {AppSettings, Category, Expense, PaymentMethod} from '../types/expense';
 import {
+  formatCurrency,
   formatDateFriendly,
   formatTimeShort,
   toDatetimeLocalInput,
@@ -25,6 +26,7 @@ interface ExpenseSheetProps {
   tags: string[];
   settings: AppSettings;
   onSave: (patch: Partial<Expense>) => void;
+  onSplit: () => void;
   onDelete: () => void;
   onClose: () => void;
 }
@@ -36,6 +38,7 @@ export const ExpenseSheet: React.FC<ExpenseSheetProps> = ({
   tags,
   settings,
   onSave,
+  onSplit,
   onDelete,
   onClose,
 }) => {
@@ -78,6 +81,8 @@ export const ExpenseSheet: React.FC<ExpenseSheetProps> = ({
             min="0"
             aria-label="Amount"
             value={amount}
+            readOnly={!!expense.split}
+            onClick={() => expense.split && onSplit()}
             onChange={(e) => setAmount(e.target.value)}
             style={{width: `${Math.max(1, amount.length) + 0.5}ch`}}
             className="num max-w-[80%] rounded-lg bg-transparent text-5xl font-semibold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -148,6 +153,19 @@ export const ExpenseSheet: React.FC<ExpenseSheetProps> = ({
             </PickRow>
           )}
         </div>
+        <button
+          type="button"
+          onClick={onSplit}
+          className="flex min-h-[56px] w-full items-center justify-between gap-4 border-t border-white/10 text-left text-base"
+        >
+          <span className="text-slate-400">Split</span>
+          <span className="flex items-center gap-2">
+            {expense.split
+              ? `Part of ${formatCurrency(expense.split.amount, settings)}`
+              : 'My share, or into parts'}
+            <ChevronRight className="h-4 w-4 text-slate-500" />
+          </span>
+        </button>
         <div className="mt-4 flex gap-2">
           <button
             type="button"

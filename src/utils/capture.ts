@@ -69,7 +69,7 @@ function matchBill(rules: RecurringRule[], key: string): RecurringRule | undefin
 }
 
 /** The month a payment settles. Rent for the 1st is often paid a few days early. */
-function settledMonth(rule: RecurringRule, paidOn: string): string {
+export function settledMonth(rule: RecurringRule, paidOn: string): string {
   const month = paidOn.slice(0, 7);
   const distance = (m: string) =>
     Math.abs(daysBetween(paidOn, `${m}-${String(billDay(rule.dayOfMonth, m)).padStart(2, '0')}`));
@@ -159,17 +159,21 @@ export function fileKnown(state: CaptureState, context: CaptureContext): Capture
   }, state);
 }
 
-/** Puts a captured expense back in the list to sort. */
+/** Puts a captured expense back in the list to sort, whole again if it was split. */
 export function unfile(state: CaptureState, expense: Expense): CaptureState {
+  const {split} = expense;
+  const {id, amount, note, payeeKey} = split ?? expense;
   return {
     ...state,
-    expenses: state.expenses.filter((e) => e.id !== expense.id),
+    expenses: state.expenses.filter(
+      (e) => e.id !== expense.id && (!split || e.split?.id !== split.id),
+    ),
     unsorted: [
       {
-        id: expense.id.replace(/^cap_/, ''),
-        amount: expense.amount,
-        payee: expense.note,
-        key: expense.payeeKey ?? '',
+        id: id.replace(/^cap_/, ''),
+        amount,
+        payee: note,
+        key: payeeKey ?? '',
         card: expense.paymentMethodId === 'pm_debit',
         timestamp: expense.timestamp,
         undone: true,
@@ -187,7 +191,7 @@ function applyPayment(
   const timestamp = new Date(op.at).toISOString();
   if (
     state.unsorted.some((u) => u.id === op.id) ||
-    state.expenses.some((e) => e.id === capturedId(op.id))
+    state.expenses.some((e) => (e.split ?? e).id === capturedId(op.id))
   ) {
     return state;
   }
@@ -205,8 +209,8 @@ function applyPayment(
   const typed = state.expenses.find(
     (e) =>
       !isCaptured(e) &&
-      !e.payeeKey &&
-      e.amount === amount &&
+      !(e.split ?? e).payeeKey &&
+      (e.split ?? e).amount === amount &&
       (Math.abs(new Date(e.timestamp).getTime() - op.at) <= SAME_PAYMENT_MS ||
         // Something typed in for an earlier day rarely has the right time.
         (!!op.old &&
@@ -217,14 +221,21 @@ function applyPayment(
     const known = findPayee(state.payees, op.key);
     return {
       ...state,
-      expenses: state.expenses.map((e) => (e.id === typed.id ? {...e, payeeKey: op.key} : e)),
-      payees: known
-        ? state.payees
-        : rememberPayee(state.payees, op.key, {
-            name: typed.note || tidyName(op.payee),
-            categoryId: typed.categoryId,
-            amount,
-          }),
+      expenses: state.expenses.map((e) => {
+        if (e.id === typed.id && !e.split) return {...e, payeeKey: op.key};
+        return e.split && e.split.id === typed.split?.id
+          ? {...e, split: {...e.split, payeeKey: op.key}}
+          : e;
+      }),
+      // A split payment says nothing about what this payee is usually for.
+      payees:
+        known || typed.split
+          ? state.payees
+          : rememberPayee(state.payees, op.key, {
+              name: typed.note || tidyName(op.payee),
+              categoryId: typed.categoryId,
+              amount,
+            }),
     };
   }
 
@@ -269,12 +280,13 @@ export function applyCaptures(
   context: CaptureContext,
 ): CaptureState {
   return ops.reduce((state, op) => {
-    const expense = state.expenses.find((e) => e.id === capturedId(op.id));
+    const expense = state.expenses.find((e) => (e.split ?? e).id === capturedId(op.id));
     switch (op.op) {
       case 'payment':
         return applyPayment(state, op, context);
       case 'category':
         if (!context.categories.some((c) => c.id === op.categoryId)) return state;
+        if (expense?.split) return state;
         if (!expense)
           return fileUnsorted(state, op.id, {categoryId: op.categoryId, remember: true}, context);
         return {

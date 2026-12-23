@@ -1,6 +1,14 @@
 import React, {useMemo, useRef, useState} from 'react';
 import {ChevronRight, Search, SlidersHorizontal, X} from 'lucide-react';
-import {AppSettings, Category, Expense, Payee, PaymentMethod} from '../types/expense';
+import {
+  AppSettings,
+  Category,
+  Expense,
+  Payee,
+  PaymentMethod,
+  RecurringRule,
+} from '../types/expense';
+import type {PartDraft} from '../utils/split';
 import {
   formatCurrency,
   formatDateFriendly,
@@ -12,6 +20,7 @@ import {payeeId, payeeName} from '../utils/insights';
 import {daysInMonth, monthLabel} from '../utils/months';
 import {useScreenState} from '../utils/screenState';
 import {ExpenseSheet} from './ExpenseSheet';
+import {SplitSheet} from './SplitSheet';
 import {SwipeRow} from './SwipeRow';
 import {
   CategoryIcon,
@@ -62,6 +71,9 @@ interface HistoryViewProps {
   onSort: () => void;
   onUpdate: (id: string, patch: Partial<Expense>) => void;
   onDelete: (id: string) => void;
+  rules: RecurringRule[];
+  onSplit: (expense: Expense, parts: PartDraft[]) => void;
+  onJoinParts: (part: Expense) => void;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
@@ -75,9 +87,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onSort,
   onUpdate,
   onDelete,
+  rules,
+  onSplit,
+  onJoinParts,
 }) => {
   const [filter, onFilterChange] = useScreenState('filter', NO_FILTER);
   const [editing, setEditing] = useState<Expense | null>(null);
+  const [splitting, setSplitting] = useState<Expense | null>(null);
   const [swipedId, setSwipedId] = useState<string | null>(null);
   const deletedAt = useRef(0);
   const [openRow, setOpenRow] = useState<'category' | 'payment' | null>(null);
@@ -251,6 +267,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             e.note && name,
                             paymentById.get(e.paymentMethodId)?.name,
                             formatTimeShort(e.timestamp),
+                            e.split && 'Split',
                           ]
                             .filter(Boolean)
                             .join(' · ')}
@@ -289,11 +306,34 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             onUpdate(editing.id, patch);
             setEditing(null);
           }}
+          onSplit={() => {
+            setSplitting(editing);
+            setEditing(null);
+          }}
           onDelete={() => {
             onDelete(editing.id);
             setEditing(null);
           }}
           onClose={() => setEditing(null)}
+        />
+      )}
+
+      {splitting && (
+        <SplitSheet
+          expense={splitting}
+          expenses={expenses}
+          rules={rules}
+          categories={categories}
+          settings={settings}
+          onSave={(parts) => {
+            onSplit(splitting, parts);
+            setSplitting(null);
+          }}
+          onJoin={() => {
+            onJoinParts(splitting);
+            setSplitting(null);
+          }}
+          onClose={() => setSplitting(null)}
         />
       )}
 
